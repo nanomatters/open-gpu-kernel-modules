@@ -3364,17 +3364,17 @@ static NvBool NvKmsKapiRequestedModeSetConfigToKms(
          head < ARRAY_LEN(requestedConfig->headRequestedConfig); head++) {
 
         const struct NvKmsKapiHeadRequestedConfig *headRequestedConfig =
-            &requestedConfig->headRequestedConfig[head];
-        const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig =
-            &headRequestedConfig->modeSetConfig;
+            requestedConfig->headRequestedConfig[head];
+        const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig;
         struct NvKmsSetModeOneHeadRequest *paramsHead;
         enum NvKmsOutputTf tf;
         NvU32 layer;
         NvU32 i;
 
-        if ((requestedConfig->headsMask & (1 << head)) == 0x0) {
+        if (headRequestedConfig == NULL) {
             continue;
         }
+        headModeSetConfig = &headRequestedConfig->modeSetConfig;
 
         params->request.disp[dispIdx].requestedHeadsBitMask |= 1 << head;
 
@@ -3581,23 +3581,15 @@ done:
 }
 
 static NvBool IsHeadConfigValid(
-    const struct NvKmsFlipParams *params,
-    const struct NvKmsKapiRequestedModeSetConfig *requestedConfig,
-    const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig,
-    NvU32 head)
+    const struct NvKmsKapiHeadRequestedConfig *headRequestedConfig,
+    NvBool commit)
 {
-    if ((requestedConfig->headsMask & (1 << head)) == 0x0) {
+    if (headRequestedConfig == NULL ||
+        headRequestedConfig->modeSetConfig.numDisplays == 0) {
         return NV_FALSE;
     }
 
-    if (headModeSetConfig->numDisplays == 0) {
-        return NV_FALSE;
-    }
-
-    if (params->request.commit && !headModeSetConfig->bActive) {
-        return NV_FALSE;
-    }
-    return NV_TRUE;
+    return !commit || headRequestedConfig->modeSetConfig.bActive;
 }
 
 static NvBool KmsFlip(
@@ -3638,17 +3630,17 @@ static NvBool KmsFlip(
          head < ARRAY_LEN(requestedConfig->headRequestedConfig); head++) {
 
         const struct NvKmsKapiHeadRequestedConfig *headRequestedConfig =
-            &requestedConfig->headRequestedConfig[head];
-        const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig =
-            &headRequestedConfig->modeSetConfig;
+            requestedConfig->headRequestedConfig[head];
+        const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig;
 
         struct NvKmsFlipCommonParams *flipParams = NULL;
 
         NvU32 layer;
 
-        if (!IsHeadConfigValid(params, requestedConfig, headModeSetConfig, head)) {
+        if (!IsHeadConfigValid(headRequestedConfig, commit)) {
             continue;
         }
+        headModeSetConfig = &headRequestedConfig->modeSetConfig;
 
         pFlipHead[params->request.numFlipHeads].head = head;
         flipParams = &pFlipHead[params->request.numFlipHeads].flip;
@@ -3790,19 +3782,16 @@ static NvBool KmsFlip(
 
     for (i = 0; i < params->request.numFlipHeads; i++) {
          const struct NvKmsKapiHeadRequestedConfig *headRequestedConfig =
-            &requestedConfig->headRequestedConfig[pFlipHead[i].head];
+            requestedConfig->headRequestedConfig[pFlipHead[i].head];
 
          struct NvKmsKapiHeadReplyConfig *headReplyConfig =
             &replyConfig->headReplyConfig[pFlipHead[i].head];
-
-         const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig =
-            &headRequestedConfig->modeSetConfig;
 
          struct NvKmsFlipCommonReplyOneHead *flipParams = &params->reply.flipHead[i];
 
          NvU32 layer;
 
-         if (!IsHeadConfigValid(params, requestedConfig, headModeSetConfig, pFlipHead[i].head)) {
+         if (!IsHeadConfigValid(headRequestedConfig, commit)) {
             continue;
          }
 
@@ -3856,13 +3845,13 @@ static NvBool ApplyModeSetConfig(
          head < ARRAY_LEN(requestedConfig->headRequestedConfig); head++) {
 
         const struct NvKmsKapiHeadRequestedConfig *headRequestedConfig =
-            &requestedConfig->headRequestedConfig[head];
-        const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig =
-            &headRequestedConfig->modeSetConfig;
+            requestedConfig->headRequestedConfig[head];
+        const struct NvKmsKapiHeadModeSetConfig *headModeSetConfig;
 
-        if ((requestedConfig->headsMask & (1 << head)) == 0x0) {
+        if (headRequestedConfig == NULL) {
             continue;
         }
+        headModeSetConfig = &headRequestedConfig->modeSetConfig;
 
         bRequiredModeset =
             headRequestedConfig->flags.activeChanged       ||
@@ -4208,8 +4197,8 @@ NvBool nvKmsKapiGetFunctionsTableInternal
         return NV_FALSE;
     }
 
-    if (nvkms_strcmp(funcsTable->versionString, NV_VERSION_STRING) != 0) {
-        funcsTable->versionString = NV_VERSION_STRING;
+    if (nvkms_strcmp(funcsTable->versionString, NVKMS_KAPI_VERSION_STRING) != 0) {
+        funcsTable->versionString = NVKMS_KAPI_VERSION_STRING;
         return NV_FALSE;
     }
 

@@ -32,11 +32,6 @@
 
 struct drm_device;
 
-nv_drm_atomic_state_base_t *
-nv_drm_atomic_state_alloc(struct drm_device *dev);
-void nv_drm_atomic_state_clear(nv_drm_atomic_state_base_t *state);
-void nv_drm_atomic_state_free(nv_drm_atomic_state_base_t *state);
-
 int nv_drm_atomic_check(struct drm_device *dev,
                         nv_drm_atomic_state_base_t *state);
 
