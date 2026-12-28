@@ -3111,16 +3111,10 @@ static void SetupVBlankRgSemaphoreForApiHead(
     const NVDispHeadStateEvoRec *pHeadState = &pDispEvo->headState[head];
     NVEvoDmaPtr pDma = &pDevEvo->rgSemaDma[head].dma;
     NVSurfaceDescriptor *pSurfaceDesc = NULL;
-    NvU16 rasterLine = pHeadState->timings.rasterBlankStart.y;
 
-    /*
-     * A one-shot head can stall in the front porch. The last line of
-     * the back porch is always one line before active video, including
-     * when VRR is temporarily inactive for a flip.
-     */
-    if (pHeadState->timings.vrr.type != NVKMS_VRR_TYPE_NONE) {
-        rasterLine = pHeadState->timings.rasterBlankEnd.y;
-    }
+    /* Sample after LOADV on fixed heads too. The last blank line is
+     * one line before active video even if the front porch stretches. */
+    const NvU16 rasterLine = pHeadState->timings.rasterBlankEnd.y;
 
     /* Check if already configured */
     if (pApiHeadState->rgSemaInfo.configured) {
@@ -3164,10 +3158,17 @@ static void DisableVBlankRgSemaphoreInterrupt(NVDispEvoPtr pDispEvo,
     NVDispApiHeadStateEvoRec *pApiHeadState = &pDispEvo->apiHeadState[apiHead];
     const NvU32 head = nvGetPrimaryHwHead(pDispEvo, apiHead);
     NVEvoUpdateState localUpdateState = { };
+    NVRgInterruptCallbackRec *pCallback;
 
     /* If already disabled, nothing to do */
     if (!pApiHeadState->rgSemaInfo.configured) {
         return;
+    }
+
+    /* A modeset may stop this head or move it to another raster. */
+    nvListForEachEntry(pCallback, &pDispEvo->rgInterruptCallbackList[apiHead],
+                       rgInterruptCallbackListEntry) {
+        nvCompleteRgFlip(pCallback, 0);
     }
 
     /*
@@ -4671,6 +4672,8 @@ void nvApiHeadUnregisterRgInterruptCallback(NVDispEvoPtr pDispEvo,
 {
     const NvU32 apiHead = pCallback->apiHead;
 
+    nvCompleteRgFlip(pCallback, 0);
+    nvkms_free_timer(pCallback->pendingFlip.timer);
     nvListDel(&pCallback->rgInterruptCallbackListEntry);
     nvFree(pCallback);
 

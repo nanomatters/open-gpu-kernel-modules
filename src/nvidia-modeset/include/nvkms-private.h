@@ -55,6 +55,8 @@ void nvSendFrameLockAttributeChangedEventEvo(
 void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
                                 const NvU32 apiHead, const NvU32 layer);
 
+void nvCompleteRgFlip(NVRgInterruptCallbackRec *pCallback, NvU64 rasterTime);
+
 void nvSendUnicastEvent(struct NvKmsPerOpen *pOpen);
 
 void nvRemoveUnicastEvent(struct NvKmsPerOpen *pOpen);

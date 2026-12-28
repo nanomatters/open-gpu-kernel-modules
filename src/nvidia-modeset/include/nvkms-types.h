@@ -755,6 +755,8 @@ typedef struct _NVEvoSubDevHeadStateRec {
     struct NvKmsPoint viewPortPointIn;
     NVFlipCursorEvoHwState cursor;
     NVFlipChannelEvoHwState layer[NVKMS_MAX_LAYERS_PER_HEAD];
+    NvU32 primaryFlipSerial;
+    NvU64 primaryFlipStartUs;
     NVFlipLutHwState outputLut;
     NvU32 olutFpNormScale;
     // Current usage bounds programmed into the hardware.
@@ -2311,6 +2313,18 @@ typedef struct _NVRgInterruptCallbackRec {
     NvU32 apiHead;
     NvU64 param;
     NVDispEvoPtr pDispEvo;
+
+    /* Only the registering kernel client can have a flip awaiting LOADV. */
+    struct {
+        struct NvKmsPerOpen *pOpen;
+        NvKmsDeviceHandle device;
+        NvKmsSurfaceHandle surface;
+        NvU16 offsetInWords;
+        NvU32 serial;
+        NvU64 firstRasterNs;
+        NvU64 sinceUs;
+        nvkms_timer_handle_t *timer;
+    } pendingFlip;
 } NVRgInterruptCallbackRec;
 
 

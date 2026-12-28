@@ -747,7 +747,7 @@ static void nv_drm_finish_flip(struct nv_drm_crtc *nv_crtc,
 #if defined(NV_DRM_CRTC_FUNCS_HAS_GET_VBLANK_TIMESTAMP) && \
     NV_IS_EXPORT_SYMBOL_PRESENT_drm_crtc_arm_vblank_event && \
     NV_IS_EXPORT_SYMBOL_PRESENT_drm_crtc_accurate_vblank_count
-        if (latch && primary->vrr_active && flip->vblank_ref) {
+        if (latch && flip->vblank_ref) {
             struct drm_device *dev = crtc->dev;
             NvU64 top;
 
@@ -756,8 +756,8 @@ static void nv_drm_finish_flip(struct nv_drm_crtc *nv_crtc,
             spin_unlock(&dev->vblank_time_lock);
 
             /*
-             * The primary latch releases the VRR stall. Wait for the
-             * raster sample for this scan if it has not arrived yet.
+             * A synchronized primary flip can latch before its first
+             * active line on both fixed and variable refresh heads.
              * event_lock prevents publication between this check and
              * arming. DRM consumes our vblank reference in this case.
              */

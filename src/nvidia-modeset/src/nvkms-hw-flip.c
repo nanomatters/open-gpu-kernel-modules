@@ -2495,6 +2495,17 @@ void nvFlipEvoOneHead(
             nvDIFRNotifyFlip(pDevEvo->pDifrState);
         }
 
+        /* KAPI alternates between two notifier slots. Date the update
+         * before programming it so a previous use cannot confirm it. */
+        if (layer == NVKMS_MAIN_LAYER) {
+            const NVFlipChannelEvoHwState *pLayer = &pFlipState->layer[layer];
+
+            pSdHeadState->primaryFlipSerial++;
+            pSdHeadState->primaryFlipStartUs =
+                pLayer->completionNotifier.awaken && !pLayer->tearing ?
+                nvkms_get_usec() : 0;
+        }
+
         pDevEvo->hal->Flip(pDevEvo,
                            pDevEvo->head[head].layer[layer],
                            &pFlipState->layer[layer],
