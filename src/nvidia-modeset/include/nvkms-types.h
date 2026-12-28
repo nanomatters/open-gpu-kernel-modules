@@ -1328,8 +1328,11 @@ typedef struct _NVEvoDevRec {
         NvU32 numLayers;
     } apiHead[NVKMS_MAX_HEADS_PER_DISP];
 
-    /* GPU-CPU timer difference (gpuTime - cpuTime) */
+    /* Correlation of the GPU timer with the CPU raw clock. */
     NvS64 gpuCpuTimeDiff;
+    NvU64 gpuTimeSample;
+    NvS64 gpuTimeDriftPpb;
+    NvU32 gpuTimeNextSampleUs;
 
     /* Timer to periodically refresh gpuCpuTimeDiff to handle timer drift */
     nvkms_timer_handle_t *gpuCpuTimeDiffRefreshTimer;

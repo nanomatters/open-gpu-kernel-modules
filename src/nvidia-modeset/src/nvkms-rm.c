@@ -5387,14 +5387,10 @@ static NvU64 GetVblankTimestamp(NVDispEvoPtr pDispEvo, NvU32 apiHead)
         return 0;
     }
 
-    /*
-     * Convert RG timestamp to CPU timestamp:
-     * - Read the RG semaphore timestamp (gpu timer domain)
-     * - Subtract the gpu to cpu time diff to convert to CPU time domain
-     */
+    /* Use the same clock correlation as the primary flip notifier. */
     rgHwTimestamp = ((NvU64)pSema->timeStamp.nanoseconds[1] << 32) |
                     (NvU64)pSema->timeStamp.nanoseconds[0];
-    rgCpuTimestamp = rgHwTimestamp - pDevEvo->gpuCpuTimeDiff;
+    rgCpuTimestamp = nvGpuTimeToCpuTime(pDevEvo, rgHwTimestamp);
 
     /*
      * Adjust timestamp from RG trigger line to first active line (top of display).

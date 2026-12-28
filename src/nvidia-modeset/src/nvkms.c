@@ -6578,7 +6578,7 @@ static void SetKernelFlipTiming(const NVDispEvoRec *pDispEvo,
 
     pEvent->immediate = parsed.immediate;
     pEvent->vrrActive = pDispEvo->apiHeadState[apiHead].vrr.active;
-    pEvent->latchTime = parsed.timeStamp - (NvU64)pDevEvo->gpuCpuTimeDiff;
+    pEvent->latchTime = nvGpuTimeToCpuTime(pDevEvo, parsed.timeStamp);
 }
 
 void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,

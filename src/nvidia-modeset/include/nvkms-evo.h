@@ -364,6 +364,7 @@ enum nvKmsPixelDepth nvEvoDpyColorToPixelDepth(
 void nvSuspendDevEvo(NVDevEvoRec *pDevEvo);
 NvBool nvResumeDevEvo(NVDevEvoRec *pDevEvo);
 void nvUpdateGpuCpuTimeDiff(NVDevEvoPtr pDevEvo);
+NvU64 nvGpuTimeToCpuTime(const NVDevEvoRec *pDevEvo, NvU64 gpuTime);
 void nvStartGpuCpuTimeDiffRefreshTimer(NVDevEvoPtr pDevEvo);
 void nvStopGpuCpuTimeDiffRefreshTimer(NVDevEvoPtr pDevEvo);
 
