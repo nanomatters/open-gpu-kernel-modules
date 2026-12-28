@@ -1,0 +1,2 @@
+# Preserve the original format-patch files and their checksums.
+*.patch -text whitespace=-trailing-space

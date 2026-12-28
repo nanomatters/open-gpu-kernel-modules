@@ -3,3 +3,11 @@
 *.o.cmd
 *.o.d
 _out/
+
+# Arch package builds
+/packages/
+/sources/
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar.*
+/packaging/arch/*.run
