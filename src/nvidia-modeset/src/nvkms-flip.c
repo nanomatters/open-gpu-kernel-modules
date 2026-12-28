@@ -303,16 +303,20 @@ static void InitNvKmsFlipWorkArea(const NVDevEvoRec *pDevEvo,
     const NVDispEvoRec *pDispEvo;
     NvU32 sd, head, apiHead;
 
-    nvkms_memset(pWorkArea, 0, sizeof(*pWorkArea));
-
     /*
-     * Initialize the work area. Note we take two snapshots of the
-     * current headState: newState and oldState.  newState will
+     * The per-head snapshots, pre-flip usage bounds and update state
+     * are initialized before use. Avoid clearing them a second time
+     * and touching the storage for unused subdevices.
+     *
+     * Take two snapshots of the current headState.  newState will
      * describe the new configuration.  After that is applied, we will
      * refer to oldState to identify any surfaces that are no longer
      * in use.
      */
     FOR_ALL_EVO_DISPLAYS(pDispEvo, sd, pDevEvo) {
+        pWorkArea->sd[sd].changed = FALSE;
+        nvkms_memset(&pWorkArea->disp[sd], 0, sizeof(pWorkArea->disp[sd]));
+
         for (head = 0; head < ARRAY_LEN(pWorkArea->sd[sd].head); head++) {
             nvInitFlipEvoHwState(pDevEvo, sd, head,
                                  &pWorkArea->sd[sd].head[head].newState);
