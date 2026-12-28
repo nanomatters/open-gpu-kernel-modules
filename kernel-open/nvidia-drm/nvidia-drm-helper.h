@@ -203,17 +203,6 @@ nv_drm_atomic_state_base_alloc(struct drm_device *dev)
 #endif
 }
 
-static inline int
-nv_drm_atomic_state_base_init(struct drm_device *dev,
-                         nv_drm_atomic_state_base_t *state)
-{
-#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
-    return drm_atomic_commit_init(dev, state);
-#else
-    return drm_atomic_state_init(dev, state);
-#endif
-}
-
 static inline void
 nv_drm_atomic_state_base_put(nv_drm_atomic_state_base_t *state)
 {
@@ -221,26 +210,6 @@ nv_drm_atomic_state_base_put(nv_drm_atomic_state_base_t *state)
     drm_atomic_commit_put(state);
 #else
     drm_atomic_state_put(state);
-#endif
-}
-
-static inline void
-nv_drm_atomic_state_base_default_clear(nv_drm_atomic_state_base_t *state)
-{
-#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
-    drm_atomic_commit_default_clear(state);
-#else
-    drm_atomic_state_default_clear(state);
-#endif
-}
-
-static inline void
-nv_drm_atomic_state_base_default_release(nv_drm_atomic_state_base_t *state)
-{
-#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
-    drm_atomic_commit_default_release(state);
-#else
-    drm_atomic_state_default_release(state);
 #endif
 }
 

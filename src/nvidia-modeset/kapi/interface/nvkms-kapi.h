@@ -33,6 +33,9 @@
 
 #define __NVKMS_KAPI_H__
 
+/* Distinguish the pointer-based modeset request from the inline layout. */
+#define NVKMS_KAPI_VERSION_STRING NV_VERSION_STRING "-kapi2"
+
 #define NVKMS_KAPI_MAX_HEADS           4
 
 #define NVKMS_KAPI_MAX_CONNECTORS     16
@@ -467,9 +470,9 @@ struct NvKmsKapiHeadRequestedConfig {
 };
 
 struct NvKmsKapiRequestedModeSetConfig {
-    NvU32 headsMask;
-    struct NvKmsKapiHeadRequestedConfig
-        headRequestedConfig[NVKMS_KAPI_MAX_HEADS];
+    /* Borrowed until applyModeSetConfig() returns. NULL skips a head. */
+    const struct NvKmsKapiHeadRequestedConfig
+        *headRequestedConfig[NVKMS_KAPI_MAX_HEADS];
 };
 
 struct NvKmsKapiLayerReplyConfig {
@@ -677,7 +680,7 @@ struct NvKmsKapiCallbacks {
 struct NvKmsKapiFunctionsTable {
 
     /*!
-     * NVIDIA Driver version string.
+     * NVKMS_KAPI_VERSION_STRING shared by nvidia-drm and nvidia-modeset.
      */
     const char *versionString;
 
@@ -1212,8 +1215,8 @@ struct NvKmsKapiFunctionsTable {
     /*!
      * Apply a mode configuration to the device.
      *
-     * Client can describe damaged part of configuration but still it is must
-     * to describe entire configuration.
+     * Supply the full configuration for each affected head, including
+     * heads being disabled. Leave unaffected heads NULL.
      *
      * \param [in]  device            A device allocated using allocateDevice().
      *

@@ -148,9 +148,6 @@ static void nv_drm_output_poll_changed(struct drm_device *dev)
 static const struct drm_mode_config_funcs nv_mode_config_funcs = {
     .fb_create = nv_drm_framebuffer_create,
 
-    .atomic_state_alloc = nv_drm_atomic_state_alloc,
-    .atomic_state_clear = nv_drm_atomic_state_clear,
-    .atomic_state_free  = nv_drm_atomic_state_free,
     .atomic_check  = nv_drm_atomic_check,
     .atomic_commit = nv_drm_atomic_commit,
 
