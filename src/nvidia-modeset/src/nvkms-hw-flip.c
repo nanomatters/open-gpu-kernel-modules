@@ -3417,7 +3417,7 @@ done:
 NvBool nvPrepareToDoPreFlip(NVDevEvoRec *pDevEvo,
                             struct NvKmsFlipWorkArea *pWorkArea)
 {
-    if (!RegisterPreSyncpt(pDevEvo, pWorkArea)) {
+    if (pDevEvo->supportsSyncpts && !RegisterPreSyncpt(pDevEvo, pWorkArea)) {
         return FALSE;
     }
 
