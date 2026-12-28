@@ -3113,6 +3113,15 @@ static void SetupVBlankRgSemaphoreForApiHead(
     NVSurfaceDescriptor *pSurfaceDesc = NULL;
     NvU16 rasterLine = pHeadState->timings.rasterBlankStart.y;
 
+    /*
+     * A one-shot head can stall in the front porch. The last line of
+     * the back porch is always one line before active video, including
+     * when VRR is temporarily inactive for a flip.
+     */
+    if (pHeadState->timings.vrr.type != NVKMS_VRR_TYPE_NONE) {
+        rasterLine = pHeadState->timings.rasterBlankEnd.y;
+    }
+
     /* Check if already configured */
     if (pApiHeadState->rgSemaInfo.configured) {
         return;

@@ -196,10 +196,7 @@ static void nv_drm_event_callback(const struct NvKmsKapiEvent *event)
                 event->u.dynamicDisplayConnected.display);
             break;
         case NVKMS_EVENT_TYPE_FLIP_OCCURRED:
-            nv_drm_handle_flip_occurred(
-                nv_dev,
-                event->u.flipOccurred.head,
-                event->u.flipOccurred.layer);
+            nv_drm_handle_flip_occurred(nv_dev, &event->u.flipOccurred);
             break;
         default:
             break;

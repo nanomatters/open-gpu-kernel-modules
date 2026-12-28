@@ -3286,13 +3286,20 @@ static void nv_drm_crtc_vblank_callback(NvU64 param1, NvU64 param2)
     struct drm_device *dev = crtc->dev;
     unsigned long irqflags;
 
-    spin_lock_irqsave(&dev->vblank_time_lock, irqflags);
-
+    /*
+     * Serialize publication with the flip handler's compare-and-arm.
+     * Follow the same lock order as drm_handle_vblank().
+     */
+    spin_lock_irqsave(&dev->event_lock, irqflags);
+    spin_lock(&dev->vblank_time_lock);
 #if defined(NV_DRM_CRTC_FUNCS_HAS_GET_VBLANK_TIMESTAMP)
     nv_crtc->last_vblank_time = nv_drm_vblank_time_from_raw_ns(param2);
+    pr_debug("nvidia-drm: raster head=%u top=%llu callback=%llu\n",
+             nv_crtc->head, (unsigned long long)nv_crtc->last_vblank_time,
+             (unsigned long long)ktime_get_ns());
 #endif
-
-    spin_unlock_irqrestore(&dev->vblank_time_lock, irqflags);
+    spin_unlock(&dev->vblank_time_lock);
+    spin_unlock_irqrestore(&dev->event_lock, irqflags);
 
     drm_handle_vblank(crtc->dev, drm_crtc_index(crtc));
 

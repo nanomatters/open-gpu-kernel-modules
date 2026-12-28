@@ -122,6 +122,13 @@ struct nv_drm_flip {
      */
     uint32_t pending_events;
 
+    bool vblank_ref;
+    /* Preserve the primary latch if an overlay completes last. */
+    NvU64 queued_raw_ns;
+    NvU64 latch_raw_ns;
+    bool immediate;
+    bool vrr_active;
+
     /**
      * @list_entry:
      *
@@ -348,7 +355,9 @@ static inline void nv_drm_crtc_enqueue_flip(struct nv_drm_crtc *nv_crtc,
  * nv_drm_crtc_dequeue_flip - Dequeue nv_drm_flip object to flip_list of crtc.
  */
 static inline
-struct nv_drm_flip *nv_drm_crtc_dequeue_flip(struct nv_drm_crtc *nv_crtc)
+struct nv_drm_flip *nv_drm_crtc_dequeue_flip(
+    struct nv_drm_crtc *nv_crtc,
+    const struct NvKmsKapiEventFlipOccurred *event)
 {
     struct nv_drm_flip *nv_flip = NULL;
     uint32_t pending_events = 0;
@@ -361,6 +370,14 @@ struct nv_drm_flip *nv_drm_crtc_dequeue_flip(struct nv_drm_crtc *nv_crtc)
          * Decrement pending_event count and dequeue flip object if
          * pending_event count becomes 0.
          */
+        /* Exclude stale slot contents, invalid clock samples and forced drains. */
+        if (event && event->layer == NVKMS_KAPI_LAYER_PRIMARY_IDX &&
+            nv_flip->queued_raw_ns && event->latchTime >= nv_flip->queued_raw_ns &&
+            event->latchTime <= ktime_get_raw_ns()) {
+            nv_flip->latch_raw_ns = event->latchTime;
+            nv_flip->immediate = event->immediate;
+            nv_flip->vrr_active = event->vrrActive;
+        }
         pending_events = --nv_flip->pending_events;
         if (!pending_events) {
             list_del(&nv_flip->list_entry);
