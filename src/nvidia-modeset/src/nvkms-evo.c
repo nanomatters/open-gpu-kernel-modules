@@ -82,7 +82,9 @@
  * Period (in microseconds) for refreshing GPU-CPU time difference to
  * compensate for timer drift during vblank operation.
  */
-#define GPU_CPU_TIME_DIFF_REFRESH_PERIOD_USEC  (10 * 1000 * 1000)
+#define GPU_CPU_TIME_DIFF_REFRESH_PERIOD_USEC  (10U * 1000 * 1000)
+#define GPU_CPU_TIME_DIFF_INITIAL_USEC         250000U
+#define GPU_CPU_TIME_MAX_SPAN_NS  (2LL * 1000 * GPU_CPU_TIME_DIFF_REFRESH_PERIOD_USEC)
 
 /*
  * This struct is used to describe a single set of GPUs to lock together by
@@ -5551,6 +5553,8 @@ NvBool nvResumeDevEvo(NVDevEvoRec *pDevEvo)
         return FALSE;
     }
 
+    /* The GPU timer can be reset across suspend. */
+    pDevEvo->gpuCpuTimeDiff = 0;
     nvUpdateGpuCpuTimeDiff(pDevEvo);
 
     /*
@@ -8844,13 +8848,52 @@ static void AssignNumberOfApiHeads(NVDevEvoRec *pDevEvo)
     pDevEvo->numApiHeads = pDevEvo->numHeads;
 }
 
+/*
+ * The two nanosecond clocks run at slightly different rates. Use the
+ * change in offset per GPU second to convert both flip and raster times.
+ */
+static void UpdateGpuClockSample(NVDevEvoPtr pDevEvo, NvU64 gpuTime,
+                                 NvU64 cpuTime)
+{
+    const NvS64 diff = (NvS64)(gpuTime - cpuTime);
+    const NvS64 span = (NvS64)(gpuTime - pDevEvo->gpuTimeSample);
+    const NvS64 drift = (NvS64)((NvU64)diff - (NvU64)pDevEvo->gpuCpuTimeDiff);
+
+    /*
+     * Reject clock discontinuities and long gaps. These bounds also
+     * keep both signed products in range. Closely spaced modesets give
+     * noisy rate estimates, so keep the previous rate in that case.
+     */
+    pDevEvo->gpuTimeNextSampleUs = GPU_CPU_TIME_DIFF_INITIAL_USEC;
+    if (!pDevEvo->gpuCpuTimeDiff || span <= 0 ||
+        span > GPU_CPU_TIME_MAX_SPAN_NS ||
+        drift < -span / 1000 || drift > span / 1000) {
+        pDevEvo->gpuTimeDriftPpb = 0;
+    } else if (span >= GPU_CPU_TIME_DIFF_INITIAL_USEC * 1000LL / 2) {
+        pDevEvo->gpuTimeDriftPpb = drift * 1000000000LL / span;
+        /* Extrapolate at most twice the measured interval. */
+        pDevEvo->gpuTimeNextSampleUs = NV_MIN((NvU32)(2 * span / 1000),
+                                              GPU_CPU_TIME_DIFF_REFRESH_PERIOD_USEC);
+    }
+
+    pDevEvo->gpuTimeSample = gpuTime;
+    pDevEvo->gpuCpuTimeDiff = diff;
+}
+
+NvU64 nvGpuTimeToCpuTime(const NVDevEvoRec *pDevEvo, NvU64 gpuTime)
+{
+    const NvS64 delta = (NvS64)(gpuTime - pDevEvo->gpuTimeSample);
+    NvU64 cpuTime = gpuTime - (NvU64)pDevEvo->gpuCpuTimeDiff;
+
+    /* An interrupt may have been queued just before recalibration. */
+    if (delta >= -GPU_CPU_TIME_MAX_SPAN_NS && delta <= GPU_CPU_TIME_MAX_SPAN_NS) {
+        cpuTime -= delta * pDevEvo->gpuTimeDriftPpb / 1000000000LL;
+    }
+    return cpuTime;
+}
+
 /*!
- * Get and store timer difference between GPU and CPU timers.
- *
- * This function calls the RM control to get GPU-CPU time correlation
- * information and calculates the timer difference (gpuTime - cpuTime).
- * The difference is stored in pDevEvo->gpuCpuTimeDiff for later
- * RG semaphore timestamp conversion.
+ * Sample the GPU and CPU timers together through RM.
  *
  * TODO: This RM control call may cause RM lock contention when called
  * periodically. Consider using RUSD to have RM push this correlation
@@ -8874,9 +8917,11 @@ void nvUpdateGpuCpuTimeDiff(NVDevEvoPtr pDevEvo)
                          sizeof(params));
 
     if (ret == NVOS_STATUS_SUCCESS) {
-        pDevEvo->gpuCpuTimeDiff = params.samples[0].gpuTime - params.samples[0].cpuTime;
+        UpdateGpuClockSample(pDevEvo, params.samples[0].gpuTime,
+                             params.samples[0].cpuTime);
     } else {
         pDevEvo->gpuCpuTimeDiff = 0;
+        pDevEvo->gpuTimeNextSampleUs = GPU_CPU_TIME_DIFF_REFRESH_PERIOD_USEC;
         nvEvoLogDev(pDevEvo, EVO_LOG_WARN, "Failed to calculate GPU-CPU timer difference");
     }
 }
@@ -8915,7 +8960,7 @@ static void GpuCpuTimeDiffRefreshTimerFired(void *dataPtr, NvU32 dataU32)
     if (vblankActive) {
         pDevEvo->gpuCpuTimeDiffRefreshTimer =
             nvkms_alloc_timer(GpuCpuTimeDiffRefreshTimerFired, pDevEvo, 0,
-                             GPU_CPU_TIME_DIFF_REFRESH_PERIOD_USEC);
+                              pDevEvo->gpuTimeNextSampleUs);
     } else {
         /* No active vblank callbacks, stop the timer */
         pDevEvo->gpuCpuTimeDiffRefreshTimer = NULL;
@@ -8928,7 +8973,7 @@ void nvStartGpuCpuTimeDiffRefreshTimer(NVDevEvoPtr pDevEvo)
     if (pDevEvo->gpuCpuTimeDiffRefreshTimer == NULL) {
         pDevEvo->gpuCpuTimeDiffRefreshTimer =
             nvkms_alloc_timer(GpuCpuTimeDiffRefreshTimerFired, pDevEvo, 0,
-                             GPU_CPU_TIME_DIFF_REFRESH_PERIOD_USEC);
+                              GPU_CPU_TIME_DIFF_INITIAL_USEC);
     }
 }
 
@@ -8961,6 +9006,9 @@ NVDevEvoPtr nvAllocDevEvo(const struct NvKmsAllocDeviceRequest *pRequest,
     pDevEvo->gc6Allowed = TRUE;
 
     pDevEvo->gpuCpuTimeDiff = 0;
+    pDevEvo->gpuTimeSample = 0;
+    pDevEvo->gpuTimeDriftPpb = 0;
+    pDevEvo->gpuTimeNextSampleUs = GPU_CPU_TIME_DIFF_INITIAL_USEC;
     pDevEvo->gpuCpuTimeDiffRefreshTimer = NULL;
 
     nvListAppend(&pDevEvo->devListEntry, &nvEvoGlobal.devList);
