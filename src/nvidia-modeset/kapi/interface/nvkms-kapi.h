@@ -508,7 +508,11 @@ struct NvKmsKapiEventDynamicDisplayConnected {
 
 struct NvKmsKapiEventFlipOccurred {
     NvU32 head;
-    NvU32 layer;
+    NvU8 layer;
+    NvBool immediate;
+    NvBool vrrActive;
+    /* Primary plane latch in monotonic raw nanoseconds, or zero. */
+    NvU64 latchTime;
 };
 
 struct NvKmsKapiDpyCRC32 {

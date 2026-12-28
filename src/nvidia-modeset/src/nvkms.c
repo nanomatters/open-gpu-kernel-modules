@@ -40,6 +40,7 @@
 #include "nvkms-framelock.h"
 #include "nvkms-stereo.h"
 #include "nvkms-surface.h"
+#include "nvkms-sync.h"
 #include "nvkms-3dvision.h"
 #include "nvkms-ioctl.h"
 #include "nvkms-vblank-sem-control.h"
@@ -6526,6 +6527,60 @@ void nvSendFrameLockAttributeChangedEventEvo(
 }
 
 
+/*
+ * Read the programmed notifier while the modeset lock still protects
+ * the surface and its CPU mapping. The slot can be reused by the time
+ * KAPI dequeues the event.
+ */
+static void SetKernelFlipTiming(const NVDispEvoRec *pDispEvo,
+                                const struct NvKmsPerOpenDev *pOpenDev,
+                                struct NvKmsKernelFlipEvent *pEvent)
+{
+    const NVDevEvoRec *pDevEvo = pDispEvo->pDevEvo;
+    const NvU32 apiHead = pEvent->flip.head;
+    const NVFlipCompletionNotifierEvoHwState *pNotifier;
+    const NVSurfaceEvoRec *pSurface;
+    struct nvKmsParsedNotifier parsed = { };
+    NvU32 head, offset;
+
+    ct_assert(sizeof(*pEvent) <= sizeof(struct NvKmsEventDpyAttributeChanged));
+
+    if (pEvent->flip.layer != NVKMS_MAIN_LAYER ||
+        !pDevEvo->gpuCpuTimeDiff || !nvApiHeadIsActive(pDispEvo, apiHead) ||
+        !pDispEvo->apiHeadState[apiHead].rgSemaInfo.configured) {
+        return;
+    }
+
+    head = nvGetPrimaryHwHead(pDispEvo, apiHead);
+    if (head == NV_INVALID_HEAD) {
+        return;
+    }
+
+    pNotifier = &pDevEvo->gpus[pDispEvo->displayOwner].headState[head].
+                 layer[NVKMS_MAIN_LAYER].completionNotifier;
+    pSurface = pNotifier->surface.pSurfaceEvo;
+    offset = pNotifier->surface.offsetInWords * sizeof(NvU32);
+    if (!pNotifier->awaken || !pSurface || !pSurface->cpuAddress[0] ||
+        pSurface->owner.pOpenDev != pOpenDev ||
+        pNotifier->surface.format != NVKMS_NISO_FORMAT_FOUR_WORD_NVDISPLAY ||
+        offset % nvKmsSizeOfNotifier() != 0 ||
+        offset + nvKmsSizeOfNotifier() > pSurface->planes[0].rmObjectSizeInBytes) {
+        return;
+    }
+
+    nvKmsParseNotifier(offset / nvKmsSizeOfNotifier(), pSurface->cpuAddress[0],
+                       &parsed);
+    /* FINISHED can still describe a previous use of this slot. */
+    if (parsed.status != NVKMS_NOTIFIER_STATUS_BEGUN ||
+        !parsed.timeStampValid || !parsed.timeStamp) {
+        return;
+    }
+
+    pEvent->immediate = parsed.immediate;
+    pEvent->vrrActive = pDispEvo->apiHeadState[apiHead].vrr.active;
+    pEvent->latchTime = parsed.timeStamp - (NvU64)pDevEvo->gpuCpuTimeDiff;
+}
+
 void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
                                 const NvU32 apiHead, const NvU32 layer)
 {
@@ -6564,6 +6619,13 @@ void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
         event.u.flipOccurred.deviceHandle = deviceHandle;
         event.u.flipOccurred.head = apiHead;
         event.u.flipOccurred.layer = layer;
+
+        if (pOpen->clientType == NVKMS_CLIENT_KERNEL_SPACE) {
+            struct NvKmsKernelFlipEvent flip = { .flip = event.u.flipOccurred };
+
+            SetKernelFlipTiming(pDispEvo, pOpenDev, &flip);
+            event.u.kernelFlip = flip;
+        }
 
         SendEvent(pOpen, &event);
     }

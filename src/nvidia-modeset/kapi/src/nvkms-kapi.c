@@ -3952,12 +3952,20 @@ void nvKmsKapiHandleEventQueueChange
                     nvDpyIdToNvU32(kmsEventParams.
                                    reply.event.u.dynamicDpyConnected.dpyId);
                 break;
-            case NVKMS_EVENT_TYPE_FLIP_OCCURRED:
-                kapiEvent.u.flipOccurred.head =
-                    kmsEventParams.reply.event.u.flipOccurred.head;
-                kapiEvent.u.flipOccurred.layer =
-                    kmsEventParams.reply.event.u.flipOccurred.layer;
+            case NVKMS_EVENT_TYPE_FLIP_OCCURRED: {
+                const struct NvKmsKernelFlipEvent *flip =
+                    &kmsEventParams.reply.event.u.kernelFlip;
+
+                ct_assert(NVKMS_MAX_LAYERS_PER_HEAD <= 256);
+                ct_assert(sizeof(struct NvKmsKapiEventFlipOccurred) <=
+                          sizeof(struct NvKmsKapiEventDisplayCpTopologyChanged));
+                kapiEvent.u.flipOccurred.head = flip->flip.head;
+                kapiEvent.u.flipOccurred.layer = flip->flip.layer;
+                kapiEvent.u.flipOccurred.immediate = flip->immediate;
+                kapiEvent.u.flipOccurred.vrrActive = flip->vrrActive;
+                kapiEvent.u.flipOccurred.latchTime = flip->latchTime;
                 break;
+            }
             default:
                 continue;
         }

@@ -3278,6 +3278,14 @@ struct NvKmsEventFlipOccurred {
     NvU32 layer;
 };
 
+/* Kernel-only payload in the existing event union. */
+struct NvKmsKernelFlipEvent {
+    struct NvKmsEventFlipOccurred flip;
+    NvBool immediate;
+    NvBool vrrActive;
+    NvU64 latchTime NV_ALIGN_BYTES(8);
+};
+
 
 /*!
  * NVKMS_EVENT_TYPE_DPY_CONTENT_PROTECTION_CHANGED
@@ -3312,6 +3320,7 @@ struct NvKmsEvent {
         struct NvKmsEventDpyAttributeChanged dpyAttributeChanged;
         struct NvKmsEventFrameLockAttributeChanged frameLockAttributeChanged;
         struct NvKmsEventFlipOccurred flipOccurred;
+        struct NvKmsKernelFlipEvent kernelFlip;
         struct NvKmsEventDpyCpChanged dpyCpChanged;
         struct NvKmsEventDpyCpTopologyChanged dpyCpTopologyChanged;
     } u;
