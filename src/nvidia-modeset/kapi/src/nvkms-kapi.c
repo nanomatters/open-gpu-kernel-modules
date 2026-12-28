@@ -622,6 +622,8 @@ static void FreeDevice(struct NvKmsKapiDevice *device)
 
     nvkms_close_gpu(device->gpuId, NV_TRUE /* reset_aware */);
 
+    nvKmsKapiFree(device->pCachedFlipParams);
+
     if (device->pSema != NULL) {
         nvkms_sema_free(device->pSema);
     }
@@ -3604,21 +3606,28 @@ static NvBool KmsFlip(
     struct NvKmsKapiModeSetReplyConfig *replyConfig,
     const NvBool commit)
 {
-    struct NvKmsFlipParams *params = NULL;
-    struct NvKmsFlipRequestOneHead *pFlipHead = NULL;
+    struct NvKmsFlipParams *params;
+    struct NvKmsFlipRequestOneHead *pFlipHead;
+    const size_t size = sizeof(*params) + sizeof(*pFlipHead) * NVKMS_KAPI_MAX_HEADS;
     NvBool status = NV_TRUE;
     NvU32 i, head;
 
-    /* Allocate space for the params structure, plus space for each possible
-     * head. */
-    params = nvKmsKapiCalloc(1,
-            sizeof(*params) + sizeof(pFlipHead[0]) * NVKMS_KAPI_MAX_HEADS);
+    /* Concurrent flips can allocate their own request while this one is in use. */
+    nvkms_sema_down(device->pSema);
+    params = device->pCachedFlipParams;
+    device->pCachedFlipParams = NULL;
+    nvkms_sema_up(device->pSema);
 
-    if (params == NULL) {
-        return NV_FALSE;
+    if (params != NULL) {
+        nvkms_memset(params, 0, size);
+    } else {
+        params = nvKmsKapiCalloc(1, size);
+        if (params == NULL) {
+            return NV_FALSE;
+        }
     }
 
-    /* The flipHead array was allocated in the same block above. */
+    /* The flipHead array follows the params structure. */
     pFlipHead = (struct NvKmsFlipRequestOneHead *)(params + 1);
 
     params->request.deviceHandle = device->hKmsDevice;
@@ -3817,6 +3826,13 @@ static NvBool KmsFlip(
       }
 
 done:
+
+    nvkms_sema_down(device->pSema);
+    if (device->pCachedFlipParams == NULL) {
+        device->pCachedFlipParams = params;
+        params = NULL;
+    }
+    nvkms_sema_up(device->pSema);
 
     nvKmsKapiFree(params);
 
