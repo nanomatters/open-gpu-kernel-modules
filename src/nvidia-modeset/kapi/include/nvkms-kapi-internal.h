@@ -84,6 +84,9 @@ struct NvKmsKapiDevice {
 
     nvkms_sema_handle_t *pSema;
 
+    /* One idle flip request, protected by pSema. */
+    struct NvKmsFlipParams *pCachedFlipParams;
+
     /* RM handles */
 
     NvU32 hRmClient;
