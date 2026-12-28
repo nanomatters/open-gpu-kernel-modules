@@ -3289,8 +3289,7 @@ static void nv_drm_crtc_vblank_callback(NvU64 param1, NvU64 param2)
     spin_lock_irqsave(&dev->vblank_time_lock, irqflags);
 
 #if defined(NV_DRM_CRTC_FUNCS_HAS_GET_VBLANK_TIMESTAMP)
-    /* Store the timestamp passed from NvKms */
-    nv_crtc->last_vblank_time = param2;
+    nv_crtc->last_vblank_time = nv_drm_vblank_time_from_raw_ns(param2);
 #endif
 
     spin_unlock_irqrestore(&dev->vblank_time_lock, irqflags);

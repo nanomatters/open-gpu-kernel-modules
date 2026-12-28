@@ -31,6 +31,7 @@
 #include <linux/vmalloc.h>
 #include <linux/sched.h>
 #include <linux/device.h>
+#include <linux/timekeeping.h>
 
 #if defined(NVCPU_AARCH64)
 #include <asm/page.h>
@@ -220,15 +221,33 @@ unsigned long nv_drm_timer_now(void)
     return jiffies;
 }
 
-/* Return milliseconds since boot. Linux jiffies starts at INITIAL_JIFFIES
- * (not 0); FreeBSD doesn't define it and starts at 0. */
-NvU64 nv_drm_get_time_since_boot_ms(void)
+/* NvKms correlates the GPU timer with CLOCK_MONOTONIC_RAW. DRM expects
+ * CLOCK_MONOTONIC. Apply the current offset to the actual scanout time. */
+NvU64 nv_drm_vblank_time_from_raw_ns(NvU64 raw_ns)
 {
-#ifdef INITIAL_JIFFIES
-    return (NvU64)(jiffies - INITIAL_JIFFIES) * 1000 / HZ;
-#else
-    return (NvU64)jiffies * 1000 / HZ;
+    ktime_t mono, raw, timestamp;
+#if NV_IS_EXPORT_SYMBOL_PRESENT_ktime_get_snapshot_id
+    struct system_time_snapshot snapshot;
 #endif
+
+    /* A zero timestamp asks DRM to provide its own estimate. */
+    if (!raw_ns)
+        return 0;
+
+#if NV_IS_EXPORT_SYMBOL_PRESENT_ktime_get_snapshot_id
+    ktime_get_snapshot_id(CLOCK_MONOTONIC, &snapshot);
+    if (!snapshot.valid)
+        return 0;
+    mono = snapshot.systime;
+    raw = snapshot.monoraw;
+#else
+    /* Older kernels lack a paired snapshot. The caller has IRQs disabled. */
+    raw = ktime_get_raw();
+    mono = ktime_get();
+#endif
+
+    timestamp = ktime_add(ns_to_ktime(raw_ns), ktime_sub(mono, raw));
+    return timestamp > 0 ? ktime_to_ns(timestamp) : 0;
 }
 
 unsigned long nv_drm_timeout_from_ms(NvU64 relative_timeout_ms)

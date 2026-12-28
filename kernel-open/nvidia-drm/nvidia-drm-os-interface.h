@@ -104,7 +104,7 @@ void nv_drm_timer_setup(nv_drm_timer *timer,
 void nv_drm_mod_timer(nv_drm_timer *timer, unsigned long relative_timeout_ms);
 
 unsigned long nv_drm_timer_now(void);
-NvU64 nv_drm_get_time_since_boot_ms(void);
+NvU64 nv_drm_vblank_time_from_raw_ns(NvU64 raw_ns);
 
 unsigned long nv_drm_timeout_from_ms(NvU64 relative_timeout_ms);
 
