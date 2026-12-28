@@ -467,7 +467,17 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
              */
             if (__will_generate_flip_event(crtc, old_crtc_state)) {
                 if (nv_drm_vblank_module_param && nv_new_crtc_state->nv_flip->event != NULL) {
-                    drm_crtc_vblank_get(crtc);
+                    nv_new_crtc_state->nv_flip->vblank_ref =
+                        drm_crtc_vblank_get(crtc) == 0;
+                }
+
+                if (nv_drm_vblank_module_param && new_crtc_state->active) {
+                    const struct NvKmsKapiLayerRequestedConfig *primary =
+                        &nv_new_crtc_state->req_config.layerRequestedConfig[
+                            NVKMS_KAPI_LAYER_PRIMARY_IDX];
+
+                    if (primary->flags.surfaceChanged && primary->config.surface)
+                        nv_new_crtc_state->nv_flip->queued_raw_ns = ktime_get_raw_ns();
                 }
 
                 nv_drm_crtc_enqueue_flip(nv_crtc,
@@ -703,6 +713,71 @@ static void nv_drm_crtc_send_vblank_event(struct drm_crtc *crtc,
     drm_crtc_send_vblank_event(crtc, e);
 }
 
+/* Called with event_lock held. Only tearing flips take effect mid-scan. */
+static void nv_drm_send_latch_event(struct drm_crtc *crtc,
+                                    struct drm_pending_vblank_event *e,
+                                    ktime_t latch)
+{
+    struct timespec64 tv = ktime_to_timespec64(latch);
+
+    e->pipe = drm_crtc_index(crtc);
+    e->event.vbl.sequence = drm_crtc_vblank_count(crtc);
+    e->event.vbl.tv_sec = tv.tv_sec;
+    e->event.vbl.tv_usec = tv.tv_nsec / NSEC_PER_USEC;
+#if NV_IS_EXPORT_SYMBOL_PRESENT_drm_send_event_timestamp_locked
+    drm_send_event_timestamp_locked(crtc->dev, &e->base, latch);
+#else
+    drm_send_event_locked(crtc->dev, &e->base);
+#endif
+}
+
+static void nv_drm_finish_flip(struct nv_drm_crtc *nv_crtc,
+                               struct nv_drm_flip *flip,
+                               const struct nv_drm_flip *primary,
+                               NvU64 latch)
+{
+    struct drm_crtc *crtc = &nv_crtc->base;
+
+    if (!flip->event)
+        return;
+
+    if (latch && primary->immediate) {
+        nv_drm_send_latch_event(crtc, flip->event, ns_to_ktime(latch));
+    } else {
+#if defined(NV_DRM_CRTC_FUNCS_HAS_GET_VBLANK_TIMESTAMP) && \
+    NV_IS_EXPORT_SYMBOL_PRESENT_drm_crtc_arm_vblank_event && \
+    NV_IS_EXPORT_SYMBOL_PRESENT_drm_crtc_accurate_vblank_count
+        if (latch && primary->vrr_active && flip->vblank_ref) {
+            struct drm_device *dev = crtc->dev;
+            NvU64 top;
+
+            spin_lock(&dev->vblank_time_lock);
+            top = nv_crtc->vblank_intr_fired ? nv_crtc->last_vblank_time : 0;
+            spin_unlock(&dev->vblank_time_lock);
+
+            /*
+             * The primary latch releases the VRR stall. Wait for the
+             * raster sample for this scan if it has not arrived yet.
+             * event_lock prevents publication between this check and
+             * arming. DRM consumes our vblank reference in this case.
+             */
+            if (top && top < latch) {
+                drm_crtc_arm_vblank_event(crtc, flip->event);
+                return;
+            }
+
+            /* Publication may have preceded drm_handle_vblank(). */
+            if (top)
+                drm_crtc_accurate_vblank_count(crtc);
+        }
+#endif
+        nv_drm_crtc_send_vblank_event(crtc, flip->event);
+    }
+
+    if (flip->vblank_ref)
+        drm_crtc_vblank_put(crtc);
+}
+
 /**
  * __nv_drm_handle_flip_event - handle flip occurred event
  * @nv_crtc: crtc on which flip has been occurred
@@ -710,28 +785,35 @@ static void nv_drm_crtc_send_vblank_event(struct drm_crtc *crtc,
  * This handler dequeues the first nv_drm_flip from the crtc's flip_list,
  * generates an event if requested at flip time, and frees the nv_drm_flip.
  */
-static void __nv_drm_handle_flip_event(struct nv_drm_crtc *nv_crtc)
+static void __nv_drm_handle_flip_event(
+    struct nv_drm_crtc *nv_crtc,
+    const struct NvKmsKapiEventFlipOccurred *event)
 {
     struct drm_device *dev = nv_crtc->base.dev;
     struct nv_drm_device *nv_dev = to_nv_device(dev);
     struct nv_drm_flip *nv_flip;
+    unsigned long flags;
 
     /*
      * Acquire event_lock before nv_flip object dequeue, otherwise immediate
      * flip event delivery from nv_drm_atomic_commit() races ahead and
      * messes up with event delivery order.
      */
-    spin_lock(&dev->event_lock);
-    nv_flip = nv_drm_crtc_dequeue_flip(nv_crtc);
+    spin_lock_irqsave(&dev->event_lock, flags);
+    nv_flip = nv_drm_crtc_dequeue_flip(nv_crtc, event);
     if (likely(nv_flip != NULL)) {
         struct nv_drm_flip *nv_deferred_flip, *nv_next_deferred_flip;
 
-        if (nv_flip->event != NULL) {
-            nv_drm_crtc_send_vblank_event(&nv_crtc->base, nv_flip->event);
-            if (nv_drm_vblank_module_param) {
-                drm_crtc_vblank_put(&nv_crtc->base);
-            }
-        }
+        NvU64 latch = event ?
+            nv_drm_vblank_time_from_raw_ns(nv_flip->latch_raw_ns) : 0;
+
+        if (nv_flip->queued_raw_ns)
+            pr_debug("nvidia-drm: flip head=%u latch=%llu callback=%llu immediate=%u vrr=%u\n",
+                     nv_crtc->head, (unsigned long long)latch,
+                     (unsigned long long)ktime_get_ns(),
+                     nv_flip->immediate, nv_flip->vrr_active);
+
+        nv_drm_finish_flip(nv_crtc, nv_flip, nv_flip, latch);
 
         /*
          * Process flips that were deferred until processing of this nv_flip
@@ -741,19 +823,13 @@ static void __nv_drm_handle_flip_event(struct nv_drm_crtc *nv_crtc)
                                  nv_next_deferred_flip,
                                  &nv_flip->deferred_flip_list, list_entry) {
 
-            if (nv_deferred_flip->event != NULL) {
-                nv_drm_crtc_send_vblank_event(&nv_crtc->base,
-                                              nv_deferred_flip->event);
-                if (nv_drm_vblank_module_param) {
-                    drm_crtc_vblank_put(&nv_crtc->base);
-                }
-            }
+            nv_drm_finish_flip(nv_crtc, nv_deferred_flip, nv_flip, latch);
             list_del(&nv_deferred_flip->list_entry);
 
             nv_drm_free(nv_deferred_flip);
         }
     }
-    spin_unlock(&dev->event_lock);
+    spin_unlock_irqrestore(&dev->event_lock, flags);
 
     wake_up_all(&nv_dev->flip_event_wq);
 
@@ -879,7 +955,8 @@ int nv_drm_atomic_commit(struct drm_device *dev,
                                     struct nv_drm_flip, list_entry);
 
                 if (nv_drm_vblank_module_param && nv_new_crtc_state->nv_flip->event != NULL) {
-                    drm_crtc_vblank_get(crtc);
+                    nv_new_crtc_state->nv_flip->vblank_ref =
+                        drm_crtc_vblank_get(crtc) == 0;
                 }
 
                 list_add(&nv_new_crtc_state->nv_flip->list_entry,
@@ -939,7 +1016,7 @@ int nv_drm_atomic_commit(struct drm_device *dev,
                     nv_dev,
                     "Flip event timeout on head %u", nv_crtc->head);
                 while (!list_empty(&nv_crtc->flip_list)) {
-                    __nv_drm_handle_flip_event(nv_crtc);
+                    __nv_drm_handle_flip_event(nv_crtc, NULL);
                 }
             }
         }
@@ -955,15 +1032,15 @@ done:
 }
 
 void nv_drm_handle_flip_occurred(struct nv_drm_device *nv_dev,
-                                 NvU32 head, NvU32 plane)
+                                 const struct NvKmsKapiEventFlipOccurred *event)
 {
-    struct nv_drm_crtc *nv_crtc = nv_drm_crtc_lookup(nv_dev, head);
+    struct nv_drm_crtc *nv_crtc = nv_drm_crtc_lookup(nv_dev, event->head);
 
     if (NV_DRM_WARN(nv_crtc == NULL)) {
         return;
     }
 
-    __nv_drm_handle_flip_event(nv_crtc);
+    __nv_drm_handle_flip_event(nv_crtc, event);
 }
 
 #endif
