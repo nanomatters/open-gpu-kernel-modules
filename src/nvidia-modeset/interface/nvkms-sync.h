@@ -43,6 +43,7 @@ struct nvKmsParsedNotifier {
     NvBool timeStampValid;
     enum nvKmsNotifierStatus status;
     NvU8 presentCount;
+    NvBool immediate;
 };
 
 static inline NvU32 nvKmsSizeOfNotifier(void) {
