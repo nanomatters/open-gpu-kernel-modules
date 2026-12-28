@@ -6528,16 +6528,20 @@ void nvSendFrameLockAttributeChangedEventEvo(
 
 
 /*
- * Read the programmed notifier while the modeset lock still protects
- * the surface and its CPU mapping. The slot can be reused by the time
- * KAPI dequeues the event.
+ * A flip interrupt can retire the previous surface before LOADV writes
+ * the incoming notifier, even with VRR active. Return the head state
+ * only while the same synchronized primary update still needs a latch.
  */
-static void SetKernelFlipTiming(const NVDispEvoRec *pDispEvo,
-                                const struct NvKmsPerOpenDev *pOpenDev,
-                                struct NvKmsKernelFlipEvent *pEvent)
+static const NVEvoSubDevHeadStateRec *
+SetKernelFlipTiming(const NVDispEvoRec *pDispEvo,
+                    const struct NvKmsPerOpenDev *pOpenDev,
+                    struct NvKmsKernelFlipEvent *pEvent,
+                    const NVRgInterruptCallbackRec *pRetry)
 {
     const NVDevEvoRec *pDevEvo = pDispEvo->pDevEvo;
     const NvU32 apiHead = pEvent->flip.head;
+    const NVEvoSubDevHeadStateRec *pHeadState;
+    const NVFlipChannelEvoHwState *pLayer;
     const NVFlipCompletionNotifierEvoHwState *pNotifier;
     const NVSurfaceEvoRec *pSurface;
     struct nvKmsParsedNotifier parsed = { };
@@ -6548,16 +6552,17 @@ static void SetKernelFlipTiming(const NVDispEvoRec *pDispEvo,
     if (pEvent->flip.layer != NVKMS_MAIN_LAYER ||
         !pDevEvo->gpuCpuTimeDiff || !nvApiHeadIsActive(pDispEvo, apiHead) ||
         !pDispEvo->apiHeadState[apiHead].rgSemaInfo.configured) {
-        return;
+        return NULL;
     }
 
     head = nvGetPrimaryHwHead(pDispEvo, apiHead);
     if (head == NV_INVALID_HEAD) {
-        return;
+        return NULL;
     }
 
-    pNotifier = &pDevEvo->gpus[pDispEvo->displayOwner].headState[head].
-                 layer[NVKMS_MAIN_LAYER].completionNotifier;
+    pHeadState = &pDevEvo->gpus[pDispEvo->displayOwner].headState[head];
+    pLayer = &pHeadState->layer[NVKMS_MAIN_LAYER];
+    pNotifier = &pLayer->completionNotifier;
     pSurface = pNotifier->surface.pSurfaceEvo;
     offset = pNotifier->surface.offsetInWords * sizeof(NvU32);
     if (!pNotifier->awaken || !pSurface || !pSurface->cpuAddress[0] ||
@@ -6565,20 +6570,152 @@ static void SetKernelFlipTiming(const NVDispEvoRec *pDispEvo,
         pNotifier->surface.format != NVKMS_NISO_FORMAT_FOUR_WORD_NVDISPLAY ||
         offset % nvKmsSizeOfNotifier() != 0 ||
         offset + nvKmsSizeOfNotifier() > pSurface->planes[0].rmObjectSizeInBytes) {
-        return;
+        return NULL;
+    }
+
+    if (pRetry && (pHeadState->primaryFlipSerial != pRetry->pendingFlip.serial ||
+                   pSurface->owner.surfaceHandle != pRetry->pendingFlip.surface ||
+                   pNotifier->surface.offsetInWords != pRetry->pendingFlip.offsetInWords)) {
+        return NULL;
     }
 
     nvKmsParseNotifier(offset / nvKmsSizeOfNotifier(), pSurface->cpuAddress[0],
                        &parsed);
-    /* FINISHED can still describe a previous use of this slot. */
-    if (parsed.status != NVKMS_NOTIFIER_STATUS_BEGUN ||
-        !parsed.timeStampValid || !parsed.timeStamp) {
+    if (parsed.status == NVKMS_NOTIFIER_STATUS_BEGUN &&
+        parsed.timeStampValid && parsed.timeStamp) {
+        const NvU64 latch = nvGpuTimeToCpuTime(pDevEvo, parsed.timeStamp);
+
+        /* The notifier status and timestamp are written separately. */
+        if (!pHeadState->primaryFlipStartUs ||
+            (latch / 1000 >= pHeadState->primaryFlipStartUs &&
+             latch / 1000 <= nvkms_get_usec())) {
+            pEvent->immediate = parsed.immediate;
+            pEvent->vrrActive = pDispEvo->apiHeadState[apiHead].vrr.active;
+            pEvent->latchTime = latch;
+            return NULL;
+        }
+    }
+
+    return !pLayer->tearing && pLayer->pSurfaceEvo[NVKMS_LEFT] ? pHeadState : NULL;
+}
+
+/* The registration belongs to pOpenDev and is removed before pOpen is
+ * freed. All paths run under nvkms_lock. Zero drains without sampling. */
+void nvCompleteRgFlip(NVRgInterruptCallbackRec *pCallback, NvU64 rasterTime)
+{
+    struct NvKmsPerOpen *pOpen = pCallback->pendingFlip.pOpen;
+    struct NvKmsEvent event = { .eventType = NVKMS_EVENT_TYPE_FLIP_OCCURRED };
+    struct NvKmsKernelFlipEvent *flip = &event.u.kernelFlip;
+
+    if (!pOpen) {
         return;
     }
 
-    pEvent->immediate = parsed.immediate;
-    pEvent->vrrActive = pDispEvo->apiHeadState[apiHead].vrr.active;
-    pEvent->latchTime = nvGpuTimeToCpuTime(pDevEvo, parsed.timeStamp);
+    flip->flip.deviceHandle = pCallback->pendingFlip.device;
+    flip->flip.head = pCallback->apiHead;
+    flip->flip.layer = NVKMS_MAIN_LAYER;
+    if (rasterTime) {
+        struct NvKmsPerOpenDev *pOpenDev =
+            GetPerOpenDev(pOpen, flip->flip.deviceHandle);
+
+        const NvBool waiting = pOpenDev &&
+            SetKernelFlipTiming(pCallback->pDispEvo, pOpenDev, flip, pCallback);
+
+        /* A delayed interrupt for an older scan cannot complete this
+         * flip. If LOADV has occurred, DRM can already match the latch. */
+        if (!flip->latchTime && rasterTime <= pCallback->pendingFlip.sinceUs * 1000) {
+            return;
+        }
+
+        /* A flip submitted after LOADV misses this scan. Allow one
+         * more distinct raster for the notifier, even if it never
+         * updates. A duplicate interrupt cannot exhaust the retry. */
+        if (waiting) {
+            if (!pCallback->pendingFlip.firstRasterNs) {
+                pCallback->pendingFlip.firstRasterNs = rasterTime;
+            }
+            if (rasterTime <= pCallback->pendingFlip.firstRasterNs) {
+                return;
+            }
+        }
+    }
+
+    pCallback->pendingFlip.pOpen = NULL;
+    SendEvent(pOpen, &event);
+}
+
+/* Bound the wait if raster interrupts stop. Share the watchdog between
+ * successive flips and never use its CPU time as a display timestamp. */
+#define RG_FLIP_TIMEOUT_US 100000
+
+static void RgFlipTimeout(void *pData, NvU32 unused)
+{
+    NVRgInterruptCallbackRec *pCallback = pData;
+
+    nvkms_free_timer(pCallback->pendingFlip.timer);
+    pCallback->pendingFlip.timer = NULL;
+
+    if (pCallback->pendingFlip.pOpen) {
+        const NvU64 elapsed = nvkms_get_usec() - pCallback->pendingFlip.sinceUs;
+
+        if (elapsed < RG_FLIP_TIMEOUT_US) {
+            pCallback->pendingFlip.timer =
+                nvkms_alloc_timer(RgFlipTimeout, pCallback, 0,
+                                  RG_FLIP_TIMEOUT_US - elapsed);
+            if (pCallback->pendingFlip.timer) {
+                return;
+            }
+        }
+        nvCompleteRgFlip(pCallback, 0);
+    }
+}
+
+static NvBool DeferKernelFlip(const NVDispEvoRec *pDispEvo,
+                              struct NvKmsPerOpen *pOpen,
+                              const struct NvKmsPerOpenDev *pOpenDev,
+                              struct NvKmsKernelFlipEvent *flip)
+{
+    const NvU32 apiHead = flip->flip.head;
+    const NVEvoSubDevHeadStateRec *pHeadState;
+    const NVFlipNIsoSurfaceEvoHwState *pSlot;
+    NVRgInterruptCallbackRec *pCallback;
+    NvKmsGenericHandle handle;
+
+    if (flip->flip.layer != NVKMS_MAIN_LAYER) {
+        return FALSE;
+    }
+
+    pHeadState = SetKernelFlipTiming(pDispEvo, pOpenDev, flip, NULL);
+    FOR_ALL_POINTERS_IN_EVO_API_HANDLES(&pOpenDev->vblankIntrCallbackHandles[apiHead],
+                                        pCallback, handle) {
+        if (pCallback->pDispEvo != pDispEvo) {
+            continue;
+        }
+
+        /* A later primary update supersedes the slot we were watching. */
+        nvCompleteRgFlip(pCallback, 0);
+        if (!pHeadState) {
+            return FALSE;
+        }
+
+        if (!pCallback->pendingFlip.timer) {
+            pCallback->pendingFlip.timer =
+                nvkms_alloc_timer(RgFlipTimeout, pCallback, 0, RG_FLIP_TIMEOUT_US);
+            if (!pCallback->pendingFlip.timer) {
+                return FALSE;
+            }
+        }
+        pSlot = &pHeadState->layer[NVKMS_MAIN_LAYER].completionNotifier.surface;
+        pCallback->pendingFlip.pOpen = pOpen;
+        pCallback->pendingFlip.device = flip->flip.deviceHandle;
+        pCallback->pendingFlip.surface = pSlot->pSurfaceEvo->owner.surfaceHandle;
+        pCallback->pendingFlip.offsetInWords = pSlot->offsetInWords;
+        pCallback->pendingFlip.serial = pHeadState->primaryFlipSerial;
+        pCallback->pendingFlip.firstRasterNs = 0;
+        pCallback->pendingFlip.sinceUs = nvkms_get_usec();
+        return TRUE;
+    }
+    return FALSE;
 }
 
 void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
@@ -6623,7 +6760,9 @@ void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
         if (pOpen->clientType == NVKMS_CLIENT_KERNEL_SPACE) {
             struct NvKmsKernelFlipEvent flip = { .flip = event.u.flipOccurred };
 
-            SetKernelFlipTiming(pDispEvo, pOpenDev, &flip);
+            if (DeferKernelFlip(pDispEvo, pOpen, pOpenDev, &flip)) {
+                continue;
+            }
             event.u.kernelFlip = flip;
         }
 

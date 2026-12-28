@@ -5434,6 +5434,10 @@ static void RgVBlankDeferredWork(void *dataPtr, NvU32 dataU32)
     nvListForEachEntry(pCallbackRec, &pDispEvo->rgInterruptCallbackList[apiHead],
                        rgInterruptCallbackListEntry) {
         pCallbackRec->pCallback(pCallbackRec->param, vblankTimestamp);
+        /* Publish the raster to DRM before releasing an early flip. */
+        if (pCallbackRec->pendingFlip.pOpen != NULL) {
+            nvCompleteRgFlip(pCallbackRec, vblankTimestamp);
+        }
     }
 }
 
