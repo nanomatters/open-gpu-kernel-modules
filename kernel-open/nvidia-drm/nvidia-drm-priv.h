@@ -229,6 +229,7 @@ struct nv_drm_device {
     NvU64 vtFbBaseAddress;
     NvU64 vtFbSize;
 
+    bool vblank_enabled;
     nv_drm_workthread vblank_worker;
 
     struct mutex drm_lut_surface_pool_mutex;

@@ -827,7 +827,48 @@ static void nv_drm_handle_content_protection_event_work(struct work_struct *work
     mutex_unlock(&dev->mode_config.mutex);
 }
 
-static int nv_drm_dev_load(struct drm_device *dev)
+static int nv_drm_init_vblank(struct nv_drm_device *nv_dev, bool enable)
+{
+    struct drm_device *dev = nv_dev->dev;
+    int ret;
+
+    if (!dev->mode_config.num_crtc) {
+        return 0;
+    }
+
+    if (enable && !nv_drm_workthread_init(&nv_dev->vblank_worker,
+                                         "nvidia-drm-vblank-notification")) {
+        NV_DRM_DEV_LOG_WARN(nv_dev, "Failed to start vblank worker, disabling notifications");
+        enable = false;
+    }
+
+    /* Older DRM cores require vblank accounting even without interrupts. */
+#if defined(NV_DRM_CRTC_STATE_HAS_NO_VBLANK)
+    if (!enable) {
+        return 0;
+    }
+#endif
+
+    ret = drm_vblank_init(dev, dev->mode_config.num_crtc);
+    if (ret) {
+        if (enable) {
+            nv_drm_workthread_shutdown(&nv_dev->vblank_worker);
+        }
+#if defined(NV_DRM_CRTC_STATE_HAS_NO_VBLANK)
+        NV_DRM_DEV_LOG_WARN(nv_dev,
+            "Failed to initialize DRM vblank (%d), retrying without notifications", ret);
+        return -EAGAIN;
+#else
+        NV_DRM_DEV_LOG_ERR(nv_dev, "Failed to initialize DRM vblank (%d)", ret);
+        return -ENODEV;
+#endif
+    }
+
+    nv_dev->vblank_enabled = enable;
+    return 0;
+}
+
+static int nv_drm_dev_load(struct drm_device *dev, bool enable_vblank)
 {
     struct NvKmsKapiDevice *pDevice;
 
@@ -964,15 +1005,9 @@ static int nv_drm_dev_load(struct drm_device *dev)
 
     ret = nv_drm_create_properties(nv_dev);
     if (ret < 0) {
-        drm_mode_config_cleanup(dev);
-#if defined(NV_DRM_FBDEV_AVAILABLE)
-        if (nv_dev->hasFramebufferConsole) {
-            nvKms->releaseOwnership(nv_dev->pDevice);
-        }
-#endif
-        nvKms->freeDevice(nv_dev->pDevice);
         NV_DRM_DEV_LOG_ERR(nv_dev, "Failed to create DRM properties");
-        return -ENODEV;
+        ret = -ENODEV;
+        goto failed_mode_config;
     }
 
     if (!nvKms->declareEventInterest(
@@ -993,19 +1028,11 @@ static int nv_drm_dev_load(struct drm_device *dev)
 
     nv_drm_enumerate_encoders_and_connectors(nv_dev);
 
-    /* Init vblank */
-    if (nv_drm_vblank_module_param) {
-        if (!nv_drm_workthread_init(&nv_dev->vblank_worker, "nvidia-drm-vblank-notification")) {
-            NV_DRM_DEV_LOG_WARN(nv_dev, "Failed to init vblank worker, vblank notification not enabled.");
-        } else {
-            drm_vblank_init(dev, dev->mode_config.num_crtc);
-        }
+    ret = nv_drm_init_vblank(nv_dev, enable_vblank);
+    if (ret) {
+        nvKms->declareEventInterest(pDevice, 0);
+        goto failed_mode_config;
     }
-#if !defined(NV_DRM_CRTC_STATE_HAS_NO_VBLANK)
-    else {
-        drm_vblank_init(dev, dev->mode_config.num_crtc);
-    }
-#endif
 
     /*
      * Trigger hot-plug processing, to update connection status of
@@ -1026,6 +1053,19 @@ static int nv_drm_dev_load(struct drm_device *dev)
     mutex_unlock(&nv_dev->lock);
 
     return 0;
+
+failed_mode_config:
+    drm_kms_helper_poll_fini(dev);
+    drm_mode_config_cleanup(dev);
+#if defined(NV_DRM_FBDEV_AVAILABLE)
+    if (nv_dev->hasFramebufferConsole) {
+        nvKms->releaseOwnership(pDevice);
+    }
+#endif
+    nv_dev->pDevice = NULL;
+    mutex_unlock(&nv_dev->lock);
+    nvKms->freeDevice(pDevice);
+    return ret;
 }
 
 static void nv_drm_dev_unload(struct drm_device *dev)
@@ -1070,7 +1110,7 @@ static void nv_drm_dev_unload(struct drm_device *dev)
 
     drm_kms_helper_poll_fini(dev);
 
-    if (nv_drm_vblank_module_param) {
+    if (nv_dev->vblank_enabled) {
         nv_drm_workthread_shutdown(&nv_dev->vblank_worker);
     }
 
@@ -2181,12 +2221,15 @@ void nv_drm_register_drm_device(const struct NvKmsKapiGpuInfo *gpu_info)
     struct nv_drm_device *nv_dev = NULL;
     struct drm_device *dev = NULL;
     struct device *device = gpu_info->gpuInfo.os_device_ptr;
+    bool enable_vblank = nv_drm_vblank_module_param;
     bool bus_is_pci;
+    int load_ret;
 
     DRM_DEBUG(
         "Registering device for NVIDIA GPU ID 0x08%x",
         gpu_info->gpuInfo.gpu_id);
 
+retry:
     /* Allocate NVIDIA-DRM device */
 
     nv_dev = nv_drm_calloc(1, sizeof(*nv_dev));
@@ -2206,9 +2249,10 @@ void nv_drm_register_drm_device(const struct NvKmsKapiGpuInfo *gpu_info)
 
     dev = drm_dev_alloc(&nv_drm_driver, device);
 
-    if (dev == NULL) {
+    if (IS_ERR_OR_NULL(dev)) {
         NV_DRM_DEV_LOG_ERR(nv_dev, "Failed to allocate device");
-        goto failed_drm_alloc;
+        nv_drm_free(nv_dev);
+        return;
     }
 
     dev->dev_private = nv_dev;
@@ -2228,7 +2272,8 @@ void nv_drm_register_drm_device(const struct NvKmsKapiGpuInfo *gpu_info)
 #endif
 
     /* Load DRM device before registering it */
-    if (nv_drm_dev_load(dev) != 0) {
+    load_ret = nv_drm_dev_load(dev, enable_vblank);
+    if (load_ret != 0) {
         goto failed_drm_load;
     }
 
@@ -2314,10 +2359,16 @@ failed_drm_register:
 failed_drm_load:
 
     drm_dev_put(dev);
-
-failed_drm_alloc:
-
     nv_drm_free(nv_dev);
+
+    /*
+     * drm_vblank_init() can fail after publishing the CRTC count. Retry
+     * on a fresh DRM device so no partial vblank state reaches userspace.
+     */
+    if (load_ret == -EAGAIN && enable_vblank) {
+        enable_vblank = false;
+        goto retry;
+    }
 }
 
 /*

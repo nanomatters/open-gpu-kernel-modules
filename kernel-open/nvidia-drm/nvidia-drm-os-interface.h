@@ -64,7 +64,7 @@ extern bool nv_drm_modeset_module_param;
 /* Set to true when the nvidia-drm driver should install a framebuffer device */
 extern bool nv_drm_fbdev_module_param;
 #endif
-/* Set to true when the vblank support feature is enabled. */
+/* Request vblank notifications on devices that can initialize them. */
 extern bool nv_drm_vblank_module_param;
 #if defined(NV_DRM_HAS_COLOROP)
 /* Set to true when DRM color pipeline support is enabled. */
