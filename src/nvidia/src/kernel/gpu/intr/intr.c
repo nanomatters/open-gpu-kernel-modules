@@ -766,6 +766,17 @@ intrGetSmallestNotificationVector_IMPL
 
 static void _intrInitRegistryOverrides(OBJGPU *, Intr *);
 
+// Only a complete GSP interrupt table can restrict the set of leaves to read.
+static void
+_intrResetLeafMasks
+(
+    Intr *pIntr
+)
+{
+    pIntr->stallVectorSubtrees = NV_U64_MAX;
+    portMemSet(pIntr->nonStallLeafMask, 0xff, sizeof(pIntr->nonStallLeafMask));
+}
+
 NV_STATUS
 intrConstructEngine_IMPL
 (
@@ -783,8 +794,7 @@ intrConstructEngine_IMPL
         pIntr->setProperty(pIntr, PDB_PROP_INTR_DISABLE_PER_INTR_DPC_QUEUEING, NV_TRUE);
     }
 
-    // Leave filtering disabled until the GSP interrupt table is complete.
-    portMemSet(pIntr->nonStallLeafMask, 0xff, sizeof(pIntr->nonStallLeafMask));
+    _intrResetLeafMasks(pIntr);
     NV_ASSERT_OK_OR_RETURN(vectInit(&pIntr->intrTable,
                                     portMemAllocatorGetGlobalNonPaged(),
                                     0 /* capacity */));
@@ -1099,6 +1109,8 @@ intrInitInterruptTable_KERNEL
     NV_STATUS status = NV_OK;
     NvU32     i;
     NvU32     nonStallLeafMask[NV_MAX_INTR_LEAVES] = {0};
+    NvU32     stallLeafMask[NV_MAX_INTR_LEAVES] = {0};
+    NvU64     stallVectorSubtrees = 0;
     NV2080_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE_PARAMS *pParams;
 
     //
@@ -1106,7 +1118,7 @@ intrInitInterruptTable_KERNEL
     // re-fetch the KernelRM interrupt table every time PhysicalRM updates it
     // like after MIG partition configuration changes.
     //
-    portMemSet(pIntr->nonStallLeafMask, 0xff, sizeof(pIntr->nonStallLeafMask));
+    _intrResetLeafMasks(pIntr);
     vectClear(&pIntr->intrTable);
 
     pParams = portMemAllocNonPaged(sizeof(*pParams));
@@ -1143,6 +1155,21 @@ intrInitInterruptTable_KERNEL
         entry.intrVector         = pParams->table[i].vectorStall;
         entry.intrVectorNonStall = pParams->table[i].vectorNonStall;
 
+        // Include all stall vectors, even when the engine also uses PMC.
+        if (entry.intrVector != NV_INTR_VECTOR_INVALID)
+        {
+            leaf = NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(entry.intrVector);
+            if (leaf < NV_ARRAY_ELEMENTS(stallLeafMask))
+            {
+                stallLeafMask[leaf] |= NVBIT(NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_BIT(entry.intrVector));
+                stallVectorSubtrees |= NVBIT64(NV_CTRL_INTR_LEAF_IDX_TO_SUBTREE(leaf));
+            }
+            else
+            {
+                stallVectorSubtrees = NV_U64_MAX;
+            }
+        }
+
         // Only vectors in this table can reach a non-stall handler.
         leaf = NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(entry.intrVectorNonStall);
         if (leaf < NV_ARRAY_ELEMENTS(nonStallLeafMask))
@@ -1162,6 +1189,9 @@ intrInitInterruptTable_KERNEL
 
     portMemCopy(pIntr->nonStallLeafMask, sizeof(pIntr->nonStallLeafMask),
                 nonStallLeafMask, sizeof(nonStallLeafMask));
+    portMemCopy(pIntr->stallLeafMask, sizeof(pIntr->stallLeafMask),
+                stallLeafMask, sizeof(stallLeafMask));
+    pIntr->stallVectorSubtrees = stallVectorSubtrees;
     pIntr->disabledGinMessage = pParams->disabledGinMessage;
 
 exit:
@@ -1396,7 +1426,7 @@ intrDestroyInterruptTable_IMPL
         pIntr->vectorToMcIdxCounts[tree] = 0;
     }
 
-    portMemSet(pIntr->nonStallLeafMask, 0xff, sizeof(pIntr->nonStallLeafMask));
+    _intrResetLeafMasks(pIntr);
     vectClear(&pIntr->intrTable);
     return NV_OK;
 }

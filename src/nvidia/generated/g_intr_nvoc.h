@@ -407,6 +407,8 @@ struct Intr {
     NvU32 saveIntrEn0;
     struct __nvoc_inner_struc_Intr_1__ longIntrStats[320];
     NvU32 nonStallLeafMask[NV_MAX_INTR_LEAVES];
+    NvU32 stallLeafMask[NV_MAX_INTR_LEAVES];
+    NvU64 stallVectorSubtrees;
 };
 
 
