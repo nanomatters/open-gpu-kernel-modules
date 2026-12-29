@@ -1643,7 +1643,7 @@ struct MMU_MAP_ITERATOR
      * Template used to initialize the actual PTEs. Will have values that do not
      * change across one map operation.
      */
-    NvU8             pteTemplate[GMMU_FMT_MAX_ENTRY_SIZE] NV_ALIGN_BYTES(8);
+    GMMU_ENTRY_VALUE pteTemplate NV_ALIGN_BYTES(8);
 
     /*!
      * The addr field that needs to be filled out, based on the
@@ -1692,13 +1692,43 @@ _gmmuWalkCBMapNextEntries_Direct
 )
 {
     NvU32                i;
-    const MMU_FMT_LEVEL *pLevelFmt = pTarget->pLevelFmt;
-    MMU_MAP_ITERATOR    *pIter     = pTarget->pIter;
-    NvU8                *pMap      = pIter->pMap;
-    const NvU64          pageSize  = mmuFmtLevelPageSize(pLevelFmt);
-    GMMU_ENTRY_VALUE     entry;
+    const MMU_FMT_LEVEL *pLevelFmt     = pTarget->pLevelFmt;
+    MMU_MAP_ITERATOR    *pIter         = pTarget->pIter;
+    NvU8                *pMap          = pIter->pMap;
+    const NvU64          pageSize      = mmuFmtLevelPageSize(pLevelFmt);
+    GMMU_ENTRY_VALUE     entryTemplate = pIter->pteTemplate;
+    NvBool               bUpdateCompr  = pIter->bUpdateCompr;
+    NvBool               bCheckRegion  = NV_FALSE;
+    NvBool               bSubPage      = NV_FALSE;
+    NvU32                pageStride    = 0;
 
     NV_ASSERT_OR_RETURN_VOID(pMap != NULL);
+
+    // The GA100 PDE workaround has no backing page array.
+    if (!pIter->bApplyWarForBug2720120)
+    {
+        bSubPage = (pageSize < pTarget->pageArrayGranularity) &&
+                   SYS_GET_INSTANCE()->bEnableDynamicGranularityPageArrays;
+        pageStride = (NvU32)(pageSize / pTarget->pageArrayGranularity);
+    }
+
+    if (bUpdateCompr)
+    {
+        // Only compressible video pages can depend on the framebuffer region.
+        // Partial updates must read the aperture from each existing PTE.
+        bCheckRegion = pIter->bCompr &&
+                       (GPU_GET_MEMORY_MANAGER(pUserCtx->pGpu)->Ram.numFBRegions > 1) &&
+                       (pIter->bReadPtes || (pIter->aperture == GMMU_APERTURE_VIDEO));
+
+        // V3 has no per-page compression tags. Set a uniform kind once.
+        if (!pIter->bReadPtes && !bCheckRegion && (pIter->pFmt->version == GMMU_FMT_VERSION_3))
+        {
+            nvFieldSet32(&pIter->pFmt->pPte->fldKind,
+                         pIter->bCompr ? pIter->comprInfo.kind : pIter->kindNoCompr,
+                         entryTemplate.v8);
+            bUpdateCompr = NV_FALSE;
+        }
+    }
 
     //
     // This function will always write the caller supplied buffer
@@ -1708,7 +1738,8 @@ _gmmuWalkCBMapNextEntries_Direct
 
     for (i = entryIndexLo; i <= entryIndexHi; ++i)
     {
-        NvU32 entryOffset = (i - entryIndexLo) * pLevelFmt->entrySize;
+        GMMU_ENTRY_VALUE entry;
+        NvU32            entryOffset = (i - entryIndexLo) * pLevelFmt->entrySize;
 
         // Copy out current PTE if we are overwriting (Read-Modify-Write)
         if (pIter->bReadPtes)
@@ -1718,9 +1749,7 @@ _gmmuWalkCBMapNextEntries_Direct
         }
         else
         {
-            // Copy the static fields passed in, if we aren't overwriting a subset of fields.
-            portMemCopy(entry.v8, pLevelFmt->entrySize,
-                        pIter->pteTemplate, pLevelFmt->entrySize);
+            entry = entryTemplate;
         }
 
         if (pIter->bApplyWarForBug2720120)
@@ -1758,7 +1787,7 @@ _gmmuWalkCBMapNextEntries_Direct
         }
 
         // Init comptag
-        if (pIter->bUpdateCompr)
+        if (bUpdateCompr)
         {
             OBJGPU        *pGpu           = pUserCtx->pGpu;
             MemoryManager *pMemoryManager = GPU_GET_MEMORY_MANAGER(pGpu);
@@ -1775,9 +1804,10 @@ _gmmuWalkCBMapNextEntries_Direct
             // Therefore compression tags are always allocated and compression must
             // be disabled on a per-PTE basis at map time.
             //
-            if ((pMemoryManager->Ram.numFBRegions > 1) &&
-                (gmmuFieldGetAperture(&pIter->pFmt->pPte->fldAperture, entry.v8) ==
-                 GMMU_APERTURE_VIDEO))
+            if (bCheckRegion &&
+                (!pIter->bReadPtes ||
+                 (gmmuFieldGetAperture(&pIter->pFmt->pPte->fldAperture, entry.v8) ==
+                  GMMU_APERTURE_VIDEO)))
             {
                 NvU32 iRegion;
                 // Find the region in which the candidate block resides
@@ -1871,7 +1901,7 @@ _gmmuWalkCBMapNextEntries_Direct
         // pPageArray deals pages with granularity `pTarget->pageArrayGranularity`.
         // So increment by the ratio of mapping page size to `pTarget->pageArrayGranularity`
         //
-        if (SYS_GET_INSTANCE()->bEnableDynamicGranularityPageArrays && pageSize < pTarget->pageArrayGranularity)
+        if (bSubPage)
         {
             pIter->currPageOffset += pageSize;
             if (pIter->currPageOffset >= pTarget->pageArrayGranularity)
@@ -1883,7 +1913,7 @@ _gmmuWalkCBMapNextEntries_Direct
         else // pageSize >= pTarget->pageArrayGranularity
         {
             pIter->currPageOffset = 0;
-            pIter->currIdx += (NvU32)(pageSize / pTarget->pageArrayGranularity);
+            pIter->currIdx += pageStride;
         }
     }
 
@@ -2222,17 +2252,13 @@ dmaUpdateVASpace_GF100
         NvU32       kind = pComprInfo->kind;
         NvU32       kindNoCompression;
 
-        // Enforce uncompression if compression not supported
-        if (memmgrIsKind_HAL(pMemoryManager, FB_IS_KIND_COMPRESSIBLE, kind))
+        mapIter.bCompr = memmgrIsKind_HAL(pMemoryManager, FB_IS_KIND_COMPRESSIBLE, kind);
+        if (mapIter.bCompr)
         {
-             NV_ASSERT_OR_RETURN(memmgrComprMappingSupported_HAL(pMemoryManager, memdescGetAddressSpace(pMemDesc)) == NV_TRUE, NV_ERR_INVALID_STATE);
-        }
+            NV_ASSERT_OR_RETURN(memmgrComprMappingSupported_HAL(pMemoryManager,
+                                memdescGetAddressSpace(pMemDesc)) == NV_TRUE, NV_ERR_INVALID_STATE);
 
-        // If the original kind is compressible we need to know what the non-compresible
-        // kind is so we can fall back to that if we run out of compression tags.
-        //
-        if (memmgrIsKind_HAL(pMemoryManager, FB_IS_KIND_COMPRESSIBLE, kind))
-        {
+            // Keep the uncompressed kind for pages without compression support.
             kindNoCompression = memmgrGetUncompressedKind_HAL(pGpu, pMemoryManager, kind, NV_FALSE);
         }
         else
@@ -2240,8 +2266,7 @@ dmaUpdateVASpace_GF100
             kindNoCompression = kind;
         }
 
-        if (!RMCFG_FEATURE_PLATFORM_WINDOWS &&
-            memmgrIsKind_HAL(pMemoryManager, FB_IS_KIND_COMPRESSIBLE, pComprInfo->kind) &&
+        if (!RMCFG_FEATURE_PLATFORM_WINDOWS && mapIter.bCompr &&
             ((vAddr & (alignSize-1)) != 0) &&
             !(flags & DMA_UPDATE_VASPACE_FLAGS_UNALIGNED_COMP))
         {
@@ -2262,7 +2287,6 @@ dmaUpdateVASpace_GF100
         mapIter.comprInfo       = *pComprInfo;
         mapIter.bReadPtes       = readPte;
         mapIter.kindNoCompr     = kindNoCompression;
-        mapIter.bCompr          = memmgrIsKind_HAL(pMemoryManager, FB_IS_KIND_COMPRESSIBLE, pComprInfo->kind);
         mapIter.bUpdatePhysAddr = !!(flags & DMA_UPDATE_VASPACE_FLAGS_UPDATE_PADDR);
         mapIter.bUpdateCompr    = !!(flags & DMA_UPDATE_VASPACE_FLAGS_UPDATE_COMPR);
         mapIter.fabricAddr      = fabricAddr;
@@ -2290,12 +2314,12 @@ dmaUpdateVASpace_GF100
             if (valid)
             {
                 nvFieldSetBool(&pFmt->pPte->fldValid, NV_TRUE,
-                               mapIter.pteTemplate);
-                gmmuFieldSetAperture(&pFmt->pPte->fldAperture, aperture, mapIter.pteTemplate);
+                               mapIter.pteTemplate.v8);
+                gmmuFieldSetAperture(&pFmt->pPte->fldAperture, aperture, mapIter.pteTemplate.v8);
                 nvFieldSet32(&pFmt->pPte->fldPeerIndex, peer,
-                             mapIter.pteTemplate);
+                             mapIter.pteTemplate.v8);
                 nvFieldSet32(&pFmt->pPte->fldKind, kindNoCompression,
-                             mapIter.pteTemplate);
+                             mapIter.pteTemplate.v8);
                 //
                 // Initializing the PTE V3 PCF bits whose default values are as follows:
                 // 1.Regular vs Privilege : Regular (controlled by the priv flag)
@@ -2335,7 +2359,7 @@ dmaUpdateVASpace_GF100
                                (kgmmuTranslatePtePcfFromSw_HAL(pKernelGmmu, ptePcfSw, &ptePcfHw) == NV_OK),
                                NV_ERR_INVALID_ARGUMENT);
 
-            nvFieldSet32(&pFmt->pPte->fldPtePcf, ptePcfHw, mapIter.pteTemplate);
+            nvFieldSet32(&pFmt->pPte->fldPtePcf, ptePcfHw, mapIter.pteTemplate.v8);
         }
         else
         {
@@ -2344,48 +2368,48 @@ dmaUpdateVASpace_GF100
                 const GMMU_FMT_FAMILY *pFmtFamily  =
                     kgmmuFmtGetFamily(pKernelGmmu, pFmt->version);
                 NV_ASSERT_OR_RETURN(NULL != pFmtFamily, NV_ERR_INVALID_DATA);
-                portMemCopy(mapIter.pteTemplate,
+                portMemCopy(mapIter.pteTemplate.v8,
                             mapTarget.pLevelFmt->entrySize, pFmtFamily->sparsePte.v8,
                             mapTarget.pLevelFmt->entrySize);
             }
             else
             {
                 nvFieldSetBool(&pFmt->pPte->fldValid, !!valid,
-                               mapIter.pteTemplate);
-                gmmuFieldSetAperture(&pFmt->pPte->fldAperture, aperture, mapIter.pteTemplate);
+                               mapIter.pteTemplate.v8);
+                gmmuFieldSetAperture(&pFmt->pPte->fldAperture, aperture, mapIter.pteTemplate.v8);
                 nvFieldSet32(&pFmt->pPte->fldPeerIndex, peer,
-                             mapIter.pteTemplate);
+                             mapIter.pteTemplate.v8);
 
                 nvFieldSetBool(&pFmt->pPte->fldVolatile, !!isVolatile,
-                               mapIter.pteTemplate);
+                               mapIter.pteTemplate.v8);
                 nvFieldSet32(&pFmt->pPte->fldKind, kindNoCompression,
-                             mapIter.pteTemplate);
+                             mapIter.pteTemplate.v8);
                 nvFieldSetBool(&pFmt->pPte->fldReadOnly, !!readOnly,
-                               mapIter.pteTemplate);
+                               mapIter.pteTemplate.v8);
                 nvFieldSetBool(&pFmt->pPte->fldPrivilege, !!priv,
-                               mapIter.pteTemplate);
+                               mapIter.pteTemplate.v8);
                 nvFieldSetBool(&pFmt->pPte->fldEncrypted, !!encrypted,
-                               mapIter.pteTemplate);
+                               mapIter.pteTemplate.v8);
                 if (nvFieldIsValid32(&pFmt->pPte->fldReadDisable.desc))
                 {
                     nvFieldSetBool(&pFmt->pPte->fldReadDisable, !!readDisable,
-                                   mapIter.pteTemplate);
+                                   mapIter.pteTemplate.v8);
                 }
                 if (nvFieldIsValid32(&pFmt->pPte->fldWriteDisable.desc))
                 {
                     nvFieldSetBool(&pFmt->pPte->fldWriteDisable, !!writeDisable,
-                                   mapIter.pteTemplate);
+                                   mapIter.pteTemplate.v8);
                 }
                 if (nvFieldIsValid32(&pFmt->pPte->fldLocked.desc))
                 {
                     nvFieldSetBool(&pFmt->pPte->fldLocked, !!tlbLock,
-                                   mapIter.pteTemplate);
+                                   mapIter.pteTemplate.v8);
                 }
                 if (nvFieldIsValid32(&pFmt->pPte->fldAtomicDisable.desc))
                 {
                     // tlbLock is overridden by atomic_disable
                     nvFieldSetBool(&pFmt->pPte->fldAtomicDisable, !!tlbLock,
-                                   mapIter.pteTemplate);
+                                   mapIter.pteTemplate.v8);
                 }
             }
         }
@@ -2393,7 +2417,7 @@ dmaUpdateVASpace_GF100
         // Extract the physical address field based on aperture.
         mapIter.aperture =
             gmmuFieldGetAperture(&pFmt->pPte->fldAperture,
-                                 mapIter.pteTemplate);
+                                 mapIter.pteTemplate.v8);
         if (mapIter.aperture != GMMU_APERTURE_INVALID)
         {
             {
@@ -2883,7 +2907,7 @@ _dmaApplyWarForBug2720120
     mapIter.bApplyWarForBug2720120 = NV_TRUE;
 
     // Copy the template
-    portMemCopy(mapIter.pteTemplate,
+    portMemCopy(mapIter.pteTemplate.v8,
                 mapTarget.pLevelFmt->entrySize, pFmtFamily->bug2720120WarPde1.v8,
                 mapTarget.pLevelFmt->entrySize);
 
