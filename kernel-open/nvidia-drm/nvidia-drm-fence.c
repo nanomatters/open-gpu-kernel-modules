@@ -440,6 +440,7 @@ __nv_drm_fence_context_lookup(
     return to_nv_fence_context(nv_gem);
 }
 
+/* GEM takes ownership of the context even if handle creation fails. */
 static int
 __nv_drm_fence_context_gem_init(struct drm_device *dev,
                                 struct nv_drm_fence_context *nv_fence_context,
@@ -465,7 +466,6 @@ int nv_drm_prime_fence_context_create_ioctl(struct drm_device *dev,
     struct nv_drm_device *nv_dev = to_nv_device(dev);
     struct drm_nvidia_prime_fence_context_create_params *p = data;
     struct nv_drm_prime_fence_context *nv_prime_fence_context;
-    int err;
 
     if (nv_dev->pDevice == NULL) {
         return -EOPNOTSUPP;
@@ -474,21 +474,12 @@ int nv_drm_prime_fence_context_create_ioctl(struct drm_device *dev,
     nv_prime_fence_context = __nv_drm_prime_fence_context_new(nv_dev, p);
 
     if (!nv_prime_fence_context) {
-        goto done;
+        return -ENOMEM;
     }
 
-    err = __nv_drm_fence_context_gem_init(dev,
-                                          &nv_prime_fence_context->base,
-                                          &p->handle,
-                                          filep);
-    if (err) {
-        __nv_drm_prime_fence_context_destroy(&nv_prime_fence_context->base);
-    }
-
-    return err;
-
-done:
-    return -ENOMEM;
+    return __nv_drm_fence_context_gem_init(dev,
+                                           &nv_prime_fence_context->base,
+                                           &p->handle, filep);
 }
 
 static int __nv_drm_gem_attach_fence(struct nv_drm_gem_object *nv_gem,
@@ -1316,7 +1307,6 @@ int nv_drm_semsurf_fence_ctx_create_ioctl(struct drm_device *dev,
     struct nv_drm_device *nv_dev = to_nv_device(dev);
     struct drm_nvidia_semsurf_fence_ctx_create_params *p = data;
     struct nv_drm_semsurf_fence_ctx *ctx;
-    int err;
 
     if (nv_dev->pDevice == NULL) {
         return -EOPNOTSUPP;
@@ -1333,13 +1323,7 @@ int nv_drm_semsurf_fence_ctx_create_ioctl(struct drm_device *dev,
         return -ENOMEM;
     }
 
-    err = __nv_drm_fence_context_gem_init(dev, &ctx->base, &p->handle, filep);
-
-    if (err) {
-        __nv_drm_semsurf_fence_ctx_destroy(&ctx->base);
-    }
-
-    return err;
+    return __nv_drm_fence_context_gem_init(dev, &ctx->base, &p->handle, filep);
 }
 
 static inline struct nv_drm_semsurf_fence*
