@@ -823,20 +823,19 @@ intrGetLocklessVectorsInRmSubtree_TU102
 }
 
 /*!
- * @brief read all leaf interrupt registers into an array
+ * @brief Read the stall leaves used by the current interrupt table.
  *
- * @param[in]   pGpu       OBJGPU pointer
- * @param[in]   pIntr      Intr pointer
- * @param[in]   bUseCachedRegVal       whether to use the cached value of leaf 4 instead of reading it
- * @param[in]   cachedStaticRegVal     the cached value of leaf 4 if bUseCachedRegVal is true
- * @param[out]  pLeafVals  array that leaf values will be returned in.
- *                         assumes that it is sufficiently large
+ * @param[in]   subtreeMask        legacy stall subtrees for this GPU
+ * @param[in]   bUseCachedRegVal   use the display scan's value for leaf 4
+ * @param[in]   cachedStaticRegVal saved value of leaf 4
+ * @param[out]  pLeafVals          zero-initialized array of leaf values
  */
 static NV_STATUS
 _intrGetLeafStatus_TU102
 (
     OBJGPU             *pGpu,
     Intr               *pIntr,
+    NvU64               subtreeMask,
     NvBool              bUseCachedRegVal,
     NvU32               cachedStaticRegVal,
     NvU32              *pLeafVals,
@@ -844,26 +843,25 @@ _intrGetLeafStatus_TU102
 )
 {
     NvU32 subtreeIndex;
-    NvU32 leafIndex;
-    NvU32 lastLeafIndex;
+    NvBool bReadLeaf = NV_FALSE;
+    NvBool bEvenOnly = pIntr->getProperty(pIntr, PDB_PROP_INTR_READ_ONLY_EVEN_NUMBERED_INTR_LEAF_REGS);
 
-    FOR_EACH_INDEX_IN_MASK(64, subtreeIndex,
-                           intrGetIntrTopLegacyStallMask_HAL(pIntr))
+    // Keep the full scan for an unavailable table or an unexpected assignment.
+    NvBool bFilter = (pIntr->stallVectorSubtrees & ~subtreeMask) == 0;
+
+    FOR_EACH_INDEX_IN_MASK(64, subtreeIndex, subtreeMask)
     {
-        //
-        // The leafIndex and lastLeafIndex is computed from legacy stall tree.
-        // RM ensure that these two numbers are less than NV_MAX_INTR_LEAVES before.
-        // calling into this function.
-        //
-        leafIndex = NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_START(subtreeIndex);
-        lastLeafIndex = NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_END(subtreeIndex);
+        NvU32 leafIndex = NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_START(subtreeIndex);
+        NvU32 lastLeafIndex = bEvenOnly ? leafIndex : NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_END(subtreeIndex);
 
-        if (pIntr->getProperty(pIntr, PDB_PROP_INTR_READ_ONLY_EVEN_NUMBERED_INTR_LEAF_REGS))
+        for (; leafIndex <= lastLeafIndex; leafIndex++)
         {
-            //
-            // Since we know that on Turing, only one leaf per subtree has valid
-            // interrupts, optimize to only read those leaf registers.
-            //
+            // Keep the first MMIO read after any posted interrupt clears.
+            if (bReadLeaf && bFilter && (pIntr->stallLeafMask[leafIndex] == 0))
+            {
+                continue;
+            }
+
             if ((leafIndex == 4) && bUseCachedRegVal)
             {
                 pLeafVals[leafIndex] = cachedStaticRegVal;
@@ -871,21 +869,7 @@ _intrGetLeafStatus_TU102
             else
             {
                 pLeafVals[leafIndex] = intrReadRegLeaf_HAL(pGpu, pIntr, leafIndex, pThreadState);
-            }
-        }
-        else
-        {
-            for (; leafIndex <= lastLeafIndex; leafIndex++)
-            {
-                if ((leafIndex == 4) && bUseCachedRegVal)
-                {
-                    pLeafVals[leafIndex] = cachedStaticRegVal;
-                }
-                else
-                {
-                    pLeafVals[leafIndex] = intrReadRegLeaf_HAL(pGpu, pIntr, leafIndex, pThreadState);
-                }
-
+                bReadLeaf = NV_TRUE;
             }
         }
     } FOR_EACH_INDEX_IN_MASK_END
@@ -918,14 +902,8 @@ intrGetPendingStallEngines_TU102
 {
     InterruptTable    *pIntrTable;
     InterruptTableIter iter;
-    NvU64 sanityCheckSubtreeMask = 0;
-    NvU32 numIntrLeaves = intrGetNumLeaves_HAL(pGpu, pIntr);
-    NV_ASSERT(numIntrLeaves <= NV_MAX_INTR_LEAVES);
-    NvU32 intrLeafValues[NV_MAX_INTR_LEAVES];
-
-    sanityCheckSubtreeMask = intrGetIntrTopLegacyStallMask_HAL(pIntr);
-
-    portMemSet(intrLeafValues, 0, numIntrLeaves * sizeof(NvU32));
+    NvU64 subtreeMask = intrGetIntrTopLegacyStallMask_HAL(pIntr);
+    NvU32 intrLeafValues[NV_MAX_INTR_LEAVES] = {0};
 
     // there are cached values in pEngines already, so don't clear it
     if (!bUseCachedRegVal)
@@ -941,6 +919,7 @@ intrGetPendingStallEngines_TU102
 
     NV_ASSERT_OK_OR_RETURN(_intrGetLeafStatus_TU102(pGpu,
                                                     pIntr,
+                                                    subtreeMask,
                                                     bUseCachedRegVal,
                                                     cachedStaticRegVal,
                                                     intrLeafValues,
@@ -971,8 +950,8 @@ intrGetPendingStallEngines_TU102
         // in practice
         //
 
-        if ((sanityCheckSubtreeMask &
-             NVBIT64(NV_CTRL_INTR_LEAF_IDX_TO_SUBTREE(leafIndex))) == 0)
+        if ((leafIndex >= NV_MAX_INTR_LEAVES) ||
+            ((subtreeMask & NVBIT64(NV_CTRL_INTR_LEAF_IDX_TO_SUBTREE(leafIndex))) == 0))
         {
             NV_PRINTF(LEVEL_ERROR,
                       "MC_ENGINE_IDX %u has invalid stall intr vector %u\n",
