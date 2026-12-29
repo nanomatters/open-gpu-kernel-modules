@@ -169,11 +169,7 @@ _mmuWalkMap
                                 &progress);
         NV_ASSERT_OR_RETURN(progress == entryIndexHi - entryIndexLo + 1, NV_ERR_INVALID_STATE);
 
-        // Loop over PTEs again to update state tracker.
-        for (entryIndex = entryIndexLo; entryIndex <= entryIndexHi; entryIndex++)
-        {
-            mmuWalkSetEntryState(pLevelInst, entryIndex, MMU_ENTRY_STATE_IS_PTE);
-        }
+        mmuWalkSetEntryStateRange(pLevelInst, entryIndexLo, entryIndexHi, MMU_ENTRY_STATE_IS_PTE);
     }
 
     return NV_OK;

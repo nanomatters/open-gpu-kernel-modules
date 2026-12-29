@@ -374,7 +374,6 @@ NV_STATUS mmuWalkProcessPdes
                 if (pendingFillCount != 0)
                 {
                     NvU32 progress = 0;
-                    NvU32 index;
 
                     // Flush pending fills
                     pWalk->pCb->FillEntries(pWalk->pUserCtx,
@@ -391,8 +390,8 @@ NV_STATUS mmuWalkProcessPdes
                         NV_ASSERT_OR_GOTO(0, cleanupIter);
                     }
 
-                    for (index = entryIndexFillStart; index <= entryIndexFillEnd; index++)
-                        mmuWalkSetEntryState(pLevelInst, index, pTarget->entryState);
+                    mmuWalkSetEntryStateRange(pLevelInst, entryIndexFillStart,
+                                              entryIndexFillEnd, pTarget->entryState);
 
                     pendingFillCount = 0;
                 }
@@ -727,56 +726,69 @@ mmuWalkRootRelease
 }
 
 /*!
- * @brief This function updates the @ref MMU_WALK_LEVEL_INST::pStateTracker for an
- *        entry specified by the entryIndex.
- *
- * @param[in]     entryIndex   Index of the entry whose state needs to be updated.
- * @param[in]     newEntryState  The new state of the entry specified by entryIndex
+ * @brief Update the state and reference counts for an inclusive range of entries.
  */
 void
-mmuWalkSetEntryState
+mmuWalkSetEntryStateRange
 (
     MMU_WALK_LEVEL_INST *pLevelInst,
-    NvU32                entryIndex,
+    NvU32                entryIndexLo,
+    NvU32                entryIndexHi,
     MMU_ENTRY_STATE      newEntryState
 )
 {
-    MMU_ENTRY_STATE currEntryState = mmuWalkGetEntryState(pLevelInst, entryIndex);
+    NvU32 numValid = pLevelInst->numValid;
+    NvU32 numSparse = pLevelInst->numSparse;
+    NvU32 numNv4k = pLevelInst->numNv4k;
+    NvU32 count = 0;
+    NvU32 index;
 
-    // Decrement ref count for current state
-    switch (currEntryState)
+    for (index = entryIndexLo; index <= entryIndexHi; ++index)
     {
-        case MMU_ENTRY_STATE_IS_PTE:
-        case MMU_ENTRY_STATE_IS_PDE:
-            NV_ASSERT(0 != pLevelInst->numValid);
-            pLevelInst->numValid--;
-            break;
-        case MMU_ENTRY_STATE_SPARSE:
-            NV_ASSERT(0 != pLevelInst->numSparse);
-            pLevelInst->numSparse--;
-            break;
-        case MMU_ENTRY_STATE_NV4K:
-            NV_ASSERT(0 != pLevelInst->numNv4k);
-            pLevelInst->numNv4k--;
-            break;
-        case MMU_ENTRY_STATE_INVALID:
-            break;
-        default:
-            NV_ASSERT(0);
+        const MMU_ENTRY_STATE oldState = mmuWalkGetEntryState(pLevelInst, index);
+
+        if (oldState == newEntryState)
+            continue;
+
+        switch (oldState)
+        {
+            case MMU_ENTRY_STATE_IS_PTE:
+            case MMU_ENTRY_STATE_IS_PDE:
+                NV_ASSERT(0 != numValid);
+                numValid--;
+                break;
+            case MMU_ENTRY_STATE_SPARSE:
+                NV_ASSERT(0 != numSparse);
+                numSparse--;
+                break;
+            case MMU_ENTRY_STATE_NV4K:
+                NV_ASSERT(0 != numNv4k);
+                numNv4k--;
+                break;
+            case MMU_ENTRY_STATE_INVALID:
+                break;
+            default:
+                NV_ASSERT(0);
+        }
+
+        pLevelInst->pStateTracker[index].state = newEntryState;
+        ++count;
     }
 
-    // Increment new state ref count
+    if (count == 0)
+        return;
+
     switch (newEntryState)
     {
         case MMU_ENTRY_STATE_IS_PTE:
         case MMU_ENTRY_STATE_IS_PDE:
-            pLevelInst->numValid++;
+            numValid += count;
             break;
         case MMU_ENTRY_STATE_SPARSE:
-            pLevelInst->numSparse++;
+            numSparse += count;
             break;
         case MMU_ENTRY_STATE_NV4K:
-            pLevelInst->numNv4k++;
+            numNv4k += count;
             break;
         case MMU_ENTRY_STATE_INVALID:
             break;
@@ -784,8 +796,9 @@ mmuWalkSetEntryState
             NV_ASSERT(0);
     }
 
-    // Commit new state.
-    pLevelInst->pStateTracker[entryIndex].state = newEntryState;
+    pLevelInst->numValid = numValid;
+    pLevelInst->numSparse = numSparse;
+    pLevelInst->numNv4k = numNv4k;
 }
 
 void
@@ -987,7 +1000,6 @@ _mmuWalkResolveSubLevelConflicts
     NvU64                        clippedVaHi
 )
 {
-    NvU32     i                             = 0;
     NvU32     progress                      = 0;
     NV_STATUS status                        = NV_OK;
     NvBool    bConflictLo                   = NV_FALSE;
@@ -1042,10 +1054,8 @@ _mmuWalkResolveSubLevelConflicts
         NV_ASSERT_OR_RETURN(progress == entryIndexLo - indexLo_Small,
             NV_ERR_INVALID_STATE);
 
-        for (i = indexLo_Small; i <= entryIndexLo - 1; i++)
-        {
-            mmuWalkSetEntryState(pLevelSmallInst, i, MMU_ENTRY_STATE_SPARSE);
-        }
+        mmuWalkSetEntryStateRange(pLevelSmallInst, indexLo_Small, entryIndexLo - 1,
+                                  MMU_ENTRY_STATE_SPARSE);
     }
 
     if (bConflictHi && entryIndexHi < indexHi_Small)
@@ -1057,10 +1067,8 @@ _mmuWalkResolveSubLevelConflicts
         NV_ASSERT_OR_RETURN(progress == indexHi_Small - entryIndexHi,
             NV_ERR_INVALID_STATE);
 
-        for (i = entryIndexHi + 1; i <= indexHi_Small; i++)
-        {
-            mmuWalkSetEntryState(pLevelSmallInst, i, MMU_ENTRY_STATE_SPARSE);
-        }
+        mmuWalkSetEntryStateRange(pLevelSmallInst, entryIndexHi + 1, indexHi_Small,
+                                  MMU_ENTRY_STATE_SPARSE);
     }
 
     // invalidate the VA range in the other page table
@@ -1091,10 +1099,8 @@ _mmuWalkResolveSubLevelConflicts
         NV_ASSERT_OR_RETURN(progress == indexHi_tmp - indexLo_tmp + 1,
             NV_ERR_INVALID_STATE);
 
-        for (i = indexLo_tmp; i <= indexHi_tmp; i++)
-        {
-            mmuWalkSetEntryState(pSubLevelInst, i, MMU_ENTRY_STATE_INVALID);
-        }
+        mmuWalkSetEntryStateRange(pSubLevelInst, indexLo_tmp, indexHi_tmp,
+                                  MMU_ENTRY_STATE_INVALID);
     }
 
     return status;
@@ -1163,11 +1169,8 @@ _mmuWalkLevelInstAcquire
         portMemSet(pLevelInst->pStateTracker, 0, numBytes);
         if (bInitNv4k)
         {
-            NvU32 i;
-            for (i = 0; i < mmuFmtLevelEntryCount(pLevel->pFmt); ++i)
-            {
-                 mmuWalkSetEntryState(pLevelInst, i, MMU_ENTRY_STATE_NV4K);
-            }
+            mmuWalkSetEntryStateRange(pLevelInst, 0, mmuFmtLevelEntryCount(pLevel->pFmt) - 1,
+                                      MMU_ENTRY_STATE_NV4K);
         }
     }
 
@@ -1405,7 +1408,7 @@ _mmuWalkPdeAcquire
         NV_ASSERT_OR_RETURN(bDone, NV_ERR_INVALID_STATE);
 
         // Track entry as a PDE.
-        mmuWalkSetEntryState(pLevelInst, entryIndex, MMU_ENTRY_STATE_IS_PDE);
+        mmuWalkSetEntryStateRange(pLevelInst, entryIndex, entryIndex, MMU_ENTRY_STATE_IS_PDE);
     }
 
     return status;
@@ -1536,7 +1539,7 @@ _mmuWalkPdeRelease
         }
 
         // Track new state of entry.
-        mmuWalkSetEntryState(pLevelInst, entryIndex, state);
+        mmuWalkSetEntryStateRange(pLevelInst, entryIndex, entryIndex, state);
     }
 
     // Free up the actual sublevels from the PDE
