@@ -1462,7 +1462,7 @@ typedef struct
     nv_alloc_t *free_list;
     nv_linux_state_t *nvptr;
     nvidia_event_t *event_data_head, *event_data_tail;
-    NvBool dataless_event_pending;
+    atomic_t dataless_event_pending;
     nv_spinlock_t fp_lock;
     wait_queue_head_t waitqueue;
     nv_kthread_q_item_t deferred_close_q_item;
