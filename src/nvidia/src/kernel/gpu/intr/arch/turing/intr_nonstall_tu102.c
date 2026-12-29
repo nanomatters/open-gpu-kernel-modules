@@ -183,6 +183,27 @@ intrRestoreNonStall_TU102
     }
 }
 
+static NV_FORCEINLINE NvU32
+_intrReadEnabledNonStallLeaf_TU102
+(
+    OBJGPU            *pGpu,
+    Intr              *pIntr,
+    NvU32              leaf,
+    NvU32              mask,
+    THREAD_STATE_NODE *pThreadState
+)
+{
+    NvU32 pending = intrReadRegLeaf_HAL(pGpu, pIntr, leaf, pThreadState) & mask;
+
+    // Avoid a second MMIO read when no relevant vector is latched.
+    if (pending == 0)
+    {
+        return 0;
+    }
+
+    return pending & intrReadRegLeafEnSet_HAL(pGpu, pIntr, leaf, pThreadState);
+}
+
 /*!
  * @brief get a bitvector of engines with pending nonstall interrupts
  *
@@ -245,8 +266,7 @@ intrGetPendingNonStall_TU102
         for (j = NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_START(i); j <= NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_END(i); j++)
         {
             InterruptTableIter iter;
-            NvU32 intr = intrReadRegLeaf_HAL(pGpu, pIntr, j, pThreadState) &
-                         intrReadRegLeafEnSet_HAL(pGpu, pIntr, j, pThreadState);
+            NvU32 intr = _intrReadEnabledNonStallLeaf_TU102(pGpu, pIntr, j, NV_U32_MAX, pThreadState);
             if (intr == 0)
             {
                 continue;
@@ -295,10 +315,9 @@ intrGetPendingNonStall_TU102
         {
             NvU32 intr;
             NvU32 leafIdx = NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(intrVector);
+            NvU32 mask = NVBIT(NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_BIT(intrVector));
 
-            intr = intrReadRegLeaf_HAL(pGpu, pIntr, leafIdx, pThreadState) &
-                   intrReadRegLeafEnSet(pGpu, pIntr, leafIdx, pThreadState) &
-                   NVBIT(NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_BIT(intrVector));
+            intr = _intrReadEnabledNonStallLeaf_TU102(pGpu, pIntr, leafIdx, mask, pThreadState);
             if (intr != 0)
             {
                 bitVectorSet(pEngines, MC_ENGINE_IDX_FIFO);
@@ -443,8 +462,7 @@ intrServiceNonStall_TU102
 
         for (j = NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_START(i); j <= NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_END(i); j++)
         {
-            intr = intrReadRegLeaf_HAL(pGpu, pIntr, j, pThreadState) &
-                   intrReadRegLeafEnSet_HAL(pGpu, pIntr, j, pThreadState);
+            intr = _intrReadEnabledNonStallLeaf_TU102(pGpu, pIntr, j, NV_U32_MAX, pThreadState);
             if (intr == 0)
             {
                 continue;
@@ -473,10 +491,9 @@ intrServiceNonStall_TU102
         if (intrVector != NV_INTR_VECTOR_INVALID)
         {
             NvU32 leafIdx = NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(intrVector);
+            NvU32 mask = NVBIT(NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_BIT(intrVector));
 
-            intr = intrReadRegLeaf_HAL(pGpu, pIntr, leafIdx, pThreadState) &
-                   intrReadRegLeafEnSet_HAL(pGpu, pIntr, leafIdx, pThreadState) &
-                   NVBIT(NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_BIT(intrVector));
+            intr = _intrReadEnabledNonStallLeaf_TU102(pGpu, pIntr, leafIdx, mask, pThreadState);
             if (intr != 0)
             {
                 if ((tmpStatus = _intrServiceNonStallLeaf_TU102(pGpu, pIntr, intr, leafIdx, pEngines, pThreadState)) != NV_OK)
