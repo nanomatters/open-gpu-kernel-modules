@@ -2647,7 +2647,7 @@ static int nv_drm_crtc_enable_vblank(struct drm_crtc *crtc)
     struct nv_drm_crtc *nv_crtc = to_nv_crtc(crtc);
     struct nv_drm_device *nv_dev = to_nv_device(nv_crtc->base.dev);
 
-    if (!nv_drm_vblank_module_param) {
+    if (!nv_dev->vblank_enabled) {
         return -ENODEV;
     }
 
@@ -2660,7 +2660,7 @@ static void nv_drm_crtc_disable_vblank(struct drm_crtc *crtc)
     struct nv_drm_crtc *nv_crtc = to_nv_crtc(crtc);
     struct nv_drm_device *nv_dev = to_nv_device(nv_crtc->base.dev);
 
-    if (!nv_drm_vblank_module_param) {
+    if (!nv_dev->vblank_enabled) {
         return;
     }
 

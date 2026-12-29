@@ -405,7 +405,7 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
             to_nv_crtc_state(new_crtc_state);
 
         if (commit) {
-            if (nv_drm_vblank_module_param) {
+            if (nv_dev->vblank_enabled) {
                 if (!old_crtc_state->active && new_crtc_state->active) {
                     drm_crtc_vblank_on(crtc);
                 }
@@ -420,12 +420,12 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
              * then defer flip object processing to flip event from hardware.
              */
             if (__will_generate_flip_event(crtc, old_crtc_state)) {
-                if (nv_drm_vblank_module_param && nv_new_crtc_state->nv_flip->event != NULL) {
+                if (nv_dev->vblank_enabled && nv_new_crtc_state->nv_flip->event != NULL) {
                     nv_new_crtc_state->nv_flip->vblank_ref =
                         drm_crtc_vblank_get(crtc) == 0;
                 }
 
-                if (nv_drm_vblank_module_param && new_crtc_state->active) {
+                if (nv_dev->vblank_enabled && new_crtc_state->active) {
                     const struct NvKmsKapiLayerRequestedConfig *primary =
                         &nv_new_crtc_state->req_config.layerRequestedConfig[
                             NVKMS_KAPI_LAYER_PRIMARY_IDX];
@@ -483,7 +483,7 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
     }
 #endif
 
-    if (commit && nv_drm_vblank_module_param) {
+    if (commit && nv_dev->vblank_enabled) {
         for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i) {
             if (old_crtc_state->active && !new_crtc_state->active) {
                 drm_crtc_vblank_off(crtc);
@@ -625,7 +625,7 @@ static void nv_drm_crtc_send_vblank_event(struct drm_crtc *crtc,
      * before the first vblank interrupt fires, vblank->time is stale.
      * Use CLOCK_MONOTONIC directly until the first hardware timestamp.
      */
-    if (nv_drm_vblank_module_param) {
+    if (to_nv_device(dev)->vblank_enabled) {
         unsigned long flags;
 
         spin_lock_irqsave(&dev->vblank_time_lock, flags);
@@ -901,7 +901,7 @@ int nv_drm_atomic_commit(struct drm_device *dev,
                     list_last_entry(&nv_crtc->flip_list,
                                     struct nv_drm_flip, list_entry);
 
-                if (nv_drm_vblank_module_param && nv_new_crtc_state->nv_flip->event != NULL) {
+                if (nv_dev->vblank_enabled && nv_new_crtc_state->nv_flip->event != NULL) {
                     nv_new_crtc_state->nv_flip->vblank_ref =
                         drm_crtc_vblank_get(crtc) == 0;
                 }
