@@ -380,6 +380,8 @@ typedef struct _NVHsChannelEvoRec {
 
 } NVHsChannelEvoRec;
 
+void nvHsSetViewportFlipPending(NVHsChannelEvoPtr pHsChannel, NvBool pending);
+
 static inline NvU8 Hs3dStatisticsGetSlot(
     const NVHsChannelEvoRec *pHsChannel,
     const NvHsNextFrameRequestType requestType,

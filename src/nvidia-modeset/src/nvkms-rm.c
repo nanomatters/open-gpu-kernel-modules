@@ -1858,7 +1858,7 @@ static void ReceiveCpEvent(void *arg, void *pEventDataVoid, NvU32 hEvent,
 
 NvBool nvRmRegisterCallback(const NVDevEvoRec *pDevEvo,
                             NVOS10_EVENT_KERNEL_CALLBACK_EX *cb,
-                            struct nvkms_ref_ptr *ref_ptr,
+                            void *arg,
                             NvU32 parentHandle,
                             NvU32 eventHandle,
                             Callback5ArgVoidReturn func,
@@ -1867,7 +1867,7 @@ NvBool nvRmRegisterCallback(const NVDevEvoRec *pDevEvo,
     NV0005_ALLOC_PARAMETERS allocEventParams = { 0 };
 
     cb->func = func;
-    cb->arg = ref_ptr;
+    cb->arg = arg;
 
     allocEventParams.hParentClient = nvEvoGlobal.clientHandle;
     allocEventParams.hClass        = NV01_EVENT_KERNEL_CALLBACK_EX;
@@ -4291,6 +4291,19 @@ static NvBool AllocGpuVASpace(NVDevEvoPtr pDevEvo)
     return TRUE;
 }
 
+/*
+ * The nvkms_lock serializes writers. Publish the count to the RM callback
+ * before the client or channel can submit its first non-stall interrupt.
+ */
+void nvRmUpdateNonStallUsers(NVDevEvoPtr pDevEvo, NvBool add)
+{
+    NvU32 *users = &pDevEvo->nonStallInterrupt.users;
+    NvU32 count = __atomic_load_n(users, __ATOMIC_RELAXED);
+
+    nvAssert(add || count != 0);
+    __atomic_store_n(users, add ? count + 1 : count - 1, __ATOMIC_RELEASE);
+}
+
 static void NonStallInterruptCallback(
     void *arg,
     void *pEventDataVoid,
@@ -4298,20 +4311,16 @@ static void NonStallInterruptCallback(
     NvU32 data,
     NV_STATUS status)
 {
-    /*
-     * We are called within resman's locks.  Schedule a separate callback to
-     * execute with the nvkms_lock.
-     *
-     * XXX It might be nice to use a lighter-weight lock here to check if any
-     * requests are pending in any NvKmsDeferredRequestFifo before scheduling
-     * nvKmsServiceNonStallInterrupt().
-     */
+    const NVDevEvoRec *pDevEvo = arg;
 
-    (void) nvkms_alloc_timer_with_ref_ptr(
-        nvKmsServiceNonStallInterrupt, /* callback */
-        arg, /* argument (this is a ref_ptr to a pDevEvo) */
-        0,   /* dataU32 */
-        0);  /* usec */
+    /*
+     * RM drains callbacks before freeing the event. Only the deferred work
+     * can outlive the device, so keep using its ref_ptr for the timer.
+     */
+    if (__atomic_load_n(&pDevEvo->nonStallInterrupt.users, __ATOMIC_ACQUIRE)) {
+        (void) nvkms_alloc_timer_with_ref_ptr(nvKmsServiceNonStallInterrupt,
+                                              pDevEvo->ref_ptr, 0, 0);
+    }
 }
 
 static void UnregisterNonStallInterruptCallback(NVDevEvoPtr pDevEvo)
@@ -4349,7 +4358,7 @@ static NvBool RegisterNonStallInterruptCallback(NVDevEvoPtr pDevEvo)
 
     if (!nvRmRegisterCallback(pDevEvo,
                               &pDevEvo->nonStallInterrupt.callback,
-                              pDevEvo->ref_ptr,
+                              pDevEvo,
                               pDevEvo->pSubDevices[0]->handle,
                               pDevEvo->nonStallInterrupt.handle,
                               NonStallInterruptCallback,

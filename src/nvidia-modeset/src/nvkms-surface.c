@@ -1329,6 +1329,7 @@ NVDeferredRequestFifoRec *nvEvoRegisterDeferredRequestFifo(
     pDeferredRequestFifo->pSurfaceEvo = pSurfaceEvo;
 
     nvEvoIncrementSurfaceRefCnts(pSurfaceEvo);
+    nvRmUpdateNonStallUsers(pDevEvo, TRUE /* add */);
 
     return pDeferredRequestFifo;
 }
@@ -1344,6 +1345,7 @@ void nvEvoUnregisterDeferredRequestFifo(
     nvAssert(pDeferredRequestFifo->pSurfaceEvo != NULL);
 
     nvHsLeaveSwapGroup(pDevEvo, pDeferredRequestFifo, FALSE /* teardown */);
+    nvRmUpdateNonStallUsers(pDevEvo, FALSE /* add */);
 
     nvRmApiUnmapMemory(
                     nvEvoGlobal.clientHandle,

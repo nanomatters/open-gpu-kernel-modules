@@ -1267,6 +1267,7 @@ typedef struct _NVEvoDevRec {
 
     struct {
         NvU32 handle;
+        NvU32 users; /* Registered deferred request FIFOs and pending viewport flips. */
         NVOS10_EVENT_KERNEL_CALLBACK_EX callback;
     } nonStallInterrupt;
 

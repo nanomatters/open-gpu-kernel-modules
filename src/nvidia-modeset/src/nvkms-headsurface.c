@@ -467,6 +467,7 @@ void nvHsFreeChannel(NVHsChannelEvoPtr pHsChannel)
         return;
     }
 
+    nvHsSetViewportFlipPending(pHsChannel, FALSE);
     nvHs3dFreeChannel(pHsChannel);
 
     nvFree(pHsChannel);
@@ -1786,6 +1787,14 @@ void nvHsNextFrame(
     }
 }
 
+void nvHsSetViewportFlipPending(NVHsChannelEvoPtr pHsChannel, NvBool pending)
+{
+    if (pHsChannel->viewportFlipPending != pending) {
+        pHsChannel->viewportFlipPending = pending;
+        nvRmUpdateNonStallUsers(pHsChannel->pDispEvo->pDevEvo, pending);
+    }
+}
+
 /*!
  * In response to a non-stall interrupt, check if a headsurface channel has
  * completed a frame of non-swapgroup headsurface rendering and kick off a
@@ -1802,7 +1811,7 @@ void nvHsProcessPendingViewportFlips(NVDevEvoPtr pDevEvo)
             NVHsChannelEvoPtr pHsChannel = pDispEvo->pHsChannel[apiHead];
             NvU32 lastRenderedOffset;
 
-            if (pHsChannel == NULL) {
+            if (pHsChannel == NULL || !pHsChannel->viewportFlipPending) {
                 continue;
             }
 
@@ -1815,13 +1824,12 @@ void nvHsProcessPendingViewportFlips(NVDevEvoPtr pDevEvo)
              * then this channel is ready to make a viewport flip to that
              * offset.
              */
-            if (pHsChannel->viewportFlipPending &&
-                (lastRenderedOffset == HsGetPreviousOffset(pHsChannel))) {
+            if (lastRenderedOffset == HsGetPreviousOffset(pHsChannel)) {
 
                 HsFlipViewPortIn(pHsChannel, 0 /* x */,
                                  lastRenderedOffset *
                                  pHsChannel->config.frameSize.height);
-                pHsChannel->viewportFlipPending = FALSE;
+                nvHsSetViewportFlipPending(pHsChannel, FALSE);
             }
         }
     }

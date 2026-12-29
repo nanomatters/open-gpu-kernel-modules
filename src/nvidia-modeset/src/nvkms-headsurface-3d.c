@@ -1495,7 +1495,7 @@ void nvHs3dPushPendingViewportFlip(NVHsChannelEvoPtr pHsChannel)
 
     nvAssert(!pHsChannel->viewportFlipPending);
 
-    pHsChannel->viewportFlipPending = TRUE;
+    nvHsSetViewportFlipPending(pHsChannel, TRUE);
 
     nvPushMethod(p, 0, NVC46F_SEMAPHOREA, 4);
     nvPushSetMethodDataU64(p, gpuAddress);
