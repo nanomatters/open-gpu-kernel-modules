@@ -406,6 +406,7 @@ struct Intr {
     NvBool halIntrEnabled;
     NvU32 saveIntrEn0;
     struct __nvoc_inner_struc_Intr_1__ longIntrStats[320];
+    NvU32 nonStallLeafMask[NV_MAX_INTR_LEAVES];
 };
 
 

@@ -193,7 +193,19 @@ _intrReadEnabledNonStallLeaf_TU102
     THREAD_STATE_NODE *pThreadState
 )
 {
-    NvU32 pending = intrReadRegLeaf_HAL(pGpu, pIntr, leaf, pThreadState) & mask;
+    NvU32 pending;
+
+    // Cache only vector assignments. Enabled bits may change between scans.
+    if (leaf < NV_ARRAY_ELEMENTS(pIntr->nonStallLeafMask))
+    {
+        mask &= pIntr->nonStallLeafMask[leaf];
+        if (mask == 0)
+        {
+            return 0;
+        }
+    }
+
+    pending = intrReadRegLeaf_HAL(pGpu, pIntr, leaf, pThreadState) & mask;
 
     // Avoid a second MMIO read when no relevant vector is latched.
     if (pending == 0)
