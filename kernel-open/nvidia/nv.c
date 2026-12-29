@@ -1163,6 +1163,7 @@ static void *nv_alloc_file_private(void)
         return NULL;
 
     init_waitqueue_head(&nvlfp->waitqueue);
+    atomic_set(&nvlfp->dataless_event_pending, 0);
     NV_SPIN_LOCK_INIT(&nvlfp->fp_lock);
 
     init_rwsem(&nvlfp->fileVaLock);
@@ -2503,11 +2504,11 @@ nvidia_poll(
 
     NV_SPIN_LOCK_IRQSAVE(&nvlfp->fp_lock, eflags);
 
-    if ((nvlfp->event_data_head != NULL) || nvlfp->dataless_event_pending)
-    {
+    // Consume dataless readiness even if a queued event is also available.
+    if ((atomic_read(&nvlfp->dataless_event_pending) &&
+         atomic_xchg(&nvlfp->dataless_event_pending, 0)) ||
+        nvlfp->event_data_head != NULL)
         mask = (POLLPRI | POLLIN);
-        nvlfp->dataless_event_pending = NV_FALSE;
-    }
 
     NV_SPIN_UNLOCK_IRQRESTORE(&nvlfp->fp_lock, eflags);
 
@@ -4255,39 +4256,37 @@ void NV_API_CALL nv_post_event(
     unsigned long eflags;
     nvidia_event_t *nvet;
 
+    if (!data_valid)
+    {
+        // One unread indication per file. Pair with poll_wait() before
+        // testing for sleepers and preserve wakeups for registered pollers.
+        atomic_set_release(&nvlfp->dataless_event_pending, 1);
+        if (wq_has_sleeper(&nvlfp->waitqueue))
+            wake_up_interruptible(&nvlfp->waitqueue);
+        return;
+    }
+
     NV_SPIN_LOCK_IRQSAVE(&nvlfp->fp_lock, eflags);
 
-    if (data_valid)
+    NV_KMALLOC_ATOMIC(nvet, sizeof(nvidia_event_t));
+    if (nvet == NULL)
     {
-        NV_KMALLOC_ATOMIC(nvet, sizeof(nvidia_event_t));
-        if (nvet == NULL)
-        {
-            NV_SPIN_UNLOCK_IRQRESTORE(&nvlfp->fp_lock, eflags);
-            return;
-        }
-
-        if (nvlfp->event_data_tail != NULL)
-            nvlfp->event_data_tail->next = nvet;
-        if (nvlfp->event_data_head == NULL)
-            nvlfp->event_data_head = nvet;
-        nvlfp->event_data_tail = nvet;
-        nvet->next = NULL;
-
-        nvet->event = *event;
-        nvet->event.hObject = handle;
-        nvet->event.index = index;
-        nvet->event.info32 = info32;
-        nvet->event.info16 = info16;
+        NV_SPIN_UNLOCK_IRQRESTORE(&nvlfp->fp_lock, eflags);
+        return;
     }
-    //
-    // 'event_pending' is interpreted by nvidia_poll() and nv_get_event() to
-    // mean that an event without data is pending. Therefore, only set it to
-    // true here if newly posted event is dataless.
-    //
-    else
-    {
-        nvlfp->dataless_event_pending = NV_TRUE;
-    }
+
+    if (nvlfp->event_data_tail != NULL)
+        nvlfp->event_data_tail->next = nvet;
+    if (nvlfp->event_data_head == NULL)
+        nvlfp->event_data_head = nvet;
+    nvlfp->event_data_tail = nvet;
+    nvet->next = NULL;
+
+    nvet->event = *event;
+    nvet->event.hObject = handle;
+    nvet->event.index = index;
+    nvet->event.info32 = info32;
+    nvet->event.info16 = info16;
 
     NV_SPIN_UNLOCK_IRQRESTORE(&nvlfp->fp_lock, eflags);
 
