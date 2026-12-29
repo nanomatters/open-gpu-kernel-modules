@@ -1347,6 +1347,9 @@ struct NvKmsAllocDeviceReply {
      */
     NvBool supportsVirtualRefreshRate;
 
+    /*! Kernel clients only. Uses padding before the aligned addresses. */
+    NvBool supportsVblankInterrupts;
+
     /*! framebuffer console base address and size. */
     NvU64 vtFbBaseAddress NV_ALIGN_BYTES(8);
     NvU64 vtFbSize NV_ALIGN_BYTES(8);

@@ -189,6 +189,8 @@ struct NvKmsKapiDeviceResourcesInfo {
          * removal by bug 6556017.
          */
         NvBool isSocDgpuDisplayNeedingWar;
+
+        NvBool supportsVblankInterrupts;
     } caps;
 
     NvU64 supportedSurfaceMemoryFormats[NVKMS_KAPI_LAYER_MAX];

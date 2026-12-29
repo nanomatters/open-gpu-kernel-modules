@@ -518,6 +518,9 @@ static NvBool KmsAllocateDevice(struct NvKmsKapiDevice *device)
     device->caps.supportsColorPassthrough =
         paramsAlloc->reply.supportsColorPassthrough;
 
+    device->caps.supportsVblankInterrupts =
+        paramsAlloc->reply.supportsVblankInterrupts;
+
     /* XXX Add LUT support */
 
     device->numHeads = paramsAlloc->reply.numHeads;
@@ -1246,6 +1249,7 @@ static NvBool GetDeviceResourcesInfo
     info->caps.pitchAlignment = NV_EVO_PITCH_ALIGNMENT;
 
     info->caps.supportsSyncpts = device->supportsSyncpts;
+    info->caps.supportsVblankInterrupts = device->caps.supportsVblankInterrupts;
 
     info->caps.supportedCursorSurfaceMemoryFormats =
         NVBIT(NvKmsSurfaceMemoryFormatA8R8G8B8);

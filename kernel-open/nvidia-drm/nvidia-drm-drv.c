@@ -1028,7 +1028,8 @@ static int nv_drm_dev_load(struct drm_device *dev, bool enable_vblank)
 
     nv_drm_enumerate_encoders_and_connectors(nv_dev);
 
-    ret = nv_drm_init_vblank(nv_dev, enable_vblank);
+    ret = nv_drm_init_vblank(nv_dev, enable_vblank &&
+                            resInfo.caps.supportsVblankInterrupts);
     if (ret) {
         nvKms->declareEventInterest(pDevice, 0);
         goto failed_mode_config;

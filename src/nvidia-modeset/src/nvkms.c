@@ -1449,6 +1449,8 @@ static NvBool AllocDevice(struct NvKmsPerOpen *pOpen,
         pDevEvo->caps.supportsVirtualRefreshRate;
 
     if (pOpen->clientType == NVKMS_CLIENT_KERNEL_SPACE) {
+        /* InitRgSemaDma requires HAL support and a bound DMA on every head. */
+        pParams->reply.supportsVblankInterrupts = pDevEvo->rgSemaDmaAvailable;
         pParams->reply.vtFbBaseAddress = pDevEvo->vtFbInfo.baseAddress;
         pParams->reply.vtFbSize = pDevEvo->vtFbInfo.size;
     }
