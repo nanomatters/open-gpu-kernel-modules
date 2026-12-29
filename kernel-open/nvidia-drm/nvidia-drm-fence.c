@@ -35,6 +35,7 @@
 #include "nv_drm_common_ioctl.h"
 
 #include <linux/dma-fence.h>
+#include <linux/jiffies.h>
 
 #if defined(NV_DRM_SYNCOBJ_FEATURES_PRESENT)
 #include <drm/drm_syncobj.h>
@@ -676,9 +677,8 @@ struct nv_drm_semsurf_fence_ctx {
     } callback;
 
     /*
-     * Wait value associated with either the above or a being-registered
-     * callback. May differ from callback->local->wait_value if it is the
-     * latter. Zero if no callback is currently needed.
+     * Wait value covered by a callback, an in-flight registration or the
+     * timeout alone if registration failed. Zero when no wait is needed.
      */
     NvU64 current_wait_value;
 };
@@ -809,8 +809,7 @@ __nv_drm_semsurf_new_callback(struct nv_drm_semsurf_fence_ctx *ctx)
 
 static void
 __nv_drm_semsurf_ctx_process_completed(struct nv_drm_semsurf_fence_ctx *ctx,
-                                       NvU64 *newWaitValueOut,
-                                       unsigned long *newTimeoutOut)
+                                       NvU64 *newWaitValueOut)
 {
     struct list_head finished;
     struct list_head timed_out;
@@ -837,40 +836,28 @@ __nv_drm_semsurf_ctx_process_completed(struct nv_drm_semsurf_fence_ctx *ctx,
 
         if (fenceSeqno <= currentSeqno) {
             list_move_tail(&nv_fence->pending_node, &finished);
-        } else if (fenceTimeout <= now) {
+        } else if (time_after_eq(now, fenceTimeout)) {
             list_move_tail(&nv_fence->pending_node, &timed_out);
         } else {
             break;
         }
     }
 
-    /*
-     * If the caller passes non-NULL newWaitValueOut and newTimeoutOut
-     * parameters, it establishes a contract. If the returned values are
-     * non-zero, the caller must attempt to register a callback associated with
-     * the new wait value and reset the context's timer to the specified
-     * timeout.
-     */
-    if (newWaitValueOut && newTimeoutOut) {
+    if (newWaitValueOut) {
         if (list_empty(&ctx->pending_fences)) {
-            /* No pending fences, so no waiter is needed. */
-            ctx->current_wait_value = fenceSeqno = 0;
-            fenceTimeout = 0;
-        } else if (fenceSeqno == ctx->current_wait_value) {
-            /*
-             * The context already has a waiter registered, or in the process of
-             * being registered, for this fence. Indicate to the caller no new
-             * waiter registration is needed, and leave the ctx state alone.
-             */
-            fenceSeqno = 0;
-            fenceTimeout = 0;
+            ctx->current_wait_value = 0;
+            *newWaitValueOut = 0;
         } else {
-            /* A new waiter must be registered. Prep the context */
+            /*
+             * Arm the timeout before dropping the lock. Callback allocation
+             * and registration can both fail, and a concurrent submitter may
+             * replace the head while we are in NVKMS. Fences with the same
+             * wait value can have different deadlines.
+             */
+            nv_drm_mod_timer(&ctx->timer, fenceTimeout);
+            *newWaitValueOut = fenceSeqno == ctx->current_wait_value ? 0 : fenceSeqno;
             ctx->current_wait_value = fenceSeqno;
         }
-
-        *newWaitValueOut = fenceSeqno;
-        *newTimeoutOut = fenceTimeout;
     }
 
     spin_unlock_irqrestore(&ctx->lock, flags);
@@ -919,7 +906,7 @@ __nv_drm_semsurf_ctx_callback(void *data)
      * work enqueued below, but calling it here as well allows unblocking
      * waiters with less latency.
      */
-    __nv_drm_semsurf_ctx_process_completed(ctx, NULL, NULL);
+    __nv_drm_semsurf_ctx_process_completed(ctx, NULL);
 
     if (!nv_drm_workthread_add_work(&ctx->worker, &callback->work)) {
         /*
@@ -992,39 +979,26 @@ __nv_drm_semsurf_ctx_store_callback(
  */
 static void
 __nv_drm_semsurf_ctx_reg_callbacks(struct nv_drm_semsurf_fence_ctx *ctx)
-
 {
     struct nv_drm_device *nv_dev = ctx->base.nv_dev;
-    struct nv_drm_semsurf_fence_callback *newCallback =
-        __nv_drm_semsurf_new_callback(ctx);
+    struct nv_drm_semsurf_fence_callback *newCallback = NULL;
     struct NvKmsKapiSemaphoreSurfaceCallback *newNvKmsCallback;
     NvU64 newWaitValue;
-    unsigned long newTimeout;
     NvKmsKapiRegisterWaiterResult kapiRet;
 
-    if (!newCallback) {
-        NV_DRM_DEV_LOG_ERR(
-            nv_dev,
-            "Failed to allocate new fence signal callback data");
-        return;
-    }
-
     do {
-        /*
-         * Process any completed or timed out fences. This returns the wait
-         * value and timeout of the first remaining pending fence, or 0/0
-         * if no pending fences remain. It will also tag the context as
-         * waiting for the value returned.
-         */
-        __nv_drm_semsurf_ctx_process_completed(ctx,
-                                               &newWaitValue,
-                                               &newTimeout);
-
-        if (newWaitValue == 0) {
-            /* No fences remain, so no callback is needed. */
+        __nv_drm_semsurf_ctx_process_completed(ctx, &newWaitValue);
+        if (!newWaitValue) {
             nv_drm_free(newCallback);
-            newCallback = NULL;
             return;
+        }
+
+        if (!newCallback) {
+            newCallback = __nv_drm_semsurf_new_callback(ctx);
+            if (!newCallback) {
+                NV_DRM_DEV_LOG_ERR(nv_dev, "Failed to allocate fence callback");
+                return;
+            }
         }
 
         newCallback->wait_value = newWaitValue;
@@ -1067,8 +1041,6 @@ __nv_drm_semsurf_ctx_reg_callbacks(struct nv_drm_semsurf_fence_ctx *ctx)
         nv_drm_free(newCallback);
         return;
     }
-
-    nv_drm_mod_timer(&ctx->timer, newTimeout);
 
     if (!__nv_drm_semsurf_ctx_store_callback(ctx,
                                              newWaitValue,
