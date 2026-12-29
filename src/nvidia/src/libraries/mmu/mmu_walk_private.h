@@ -347,9 +347,10 @@ MMU_ENTRY_STATE
 mmuWalkGetEntryState(MMU_WALK_LEVEL_INST *pLevelInst, NvU32 entryIndex);
 
 void
-mmuWalkSetEntryState(MMU_WALK_LEVEL_INST *pLevelInst,
-                     NvU32                entryIndex,
-                     MMU_ENTRY_STATE      state);
+mmuWalkSetEntryStateRange(MMU_WALK_LEVEL_INST *pLevelInst,
+                          NvU32                entryIndexLo,
+                          NvU32                entryIndexHi,
+                          MMU_ENTRY_STATE      state);
 
 void
 mmuWalkSetEntryReserved(MMU_WALK_LEVEL_INST *pLevelInst,

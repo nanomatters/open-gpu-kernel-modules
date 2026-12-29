@@ -82,7 +82,6 @@ NV_STATUS mmuWalkFill
         NV_STATUS   status       = NV_OK;
         // Calculate number of entries in the level
         NvU64       numEntries   = mmuFmtLevelEntryCount(pLevel->pFmt);
-        NvU32       entryIndex;
 
         NV_ASSERT_OR_RETURN(pLevel->pFmt->bPageTable, NV_ERR_INVALID_ARGUMENT);
 
@@ -130,10 +129,7 @@ NV_STATUS mmuWalkFill
         NV_ASSERT_OR_RETURN(progress == entryIndexHi - entryIndexLo + 1, NV_ERR_INVALID_STATE);
 
         // Update the state tracker
-        for (entryIndex = entryIndexLo; entryIndex <= entryIndexHi; entryIndex++)
-        {
-            mmuWalkSetEntryState(pLevelInst, entryIndex, pTarget->entryState);
-        }
+        mmuWalkSetEntryStateRange(pLevelInst, entryIndexLo, entryIndexHi, pTarget->entryState);
 
         // Post fill tasks
         status = _mmuWalkPostFillPTETasks(pWalk, pLevel, entryIndexLo,
@@ -271,7 +267,6 @@ static NV_STATUS _mmuWalkPostFillPTETasks
         const NvU64 pageSize    = mmuFmtLevelPageSize(pFmtLevel);
 
         NvU32 progress          = 0;
-        NvU32 entryIndex        = 0;
         NvU32 indexLo_4K, indexHi_4K, indexLo_64K, indexHi_64K;
 
         MMU_WALK_LEVEL *pParent     = pLevel->pParent;
@@ -333,12 +328,8 @@ static NV_STATUS _mmuWalkPostFillPTETasks
                 NV_ASSERT_OR_RETURN(progress == indexHi_64K - indexLo_64K + 1,
                     NV_ERR_INVALID_STATE);
                 // update entry states
-                for (entryIndex = indexLo_64K; entryIndex <= indexHi_64K;
-                     entryIndex++)
-                {
-                    mmuWalkSetEntryState(pLevel64KInst, entryIndex,
-                        MMU_ENTRY_STATE_NV4K);
-                }
+                mmuWalkSetEntryStateRange(pLevel64KInst, indexLo_64K, indexHi_64K,
+                                          MMU_ENTRY_STATE_NV4K);
             }
         }
         //
@@ -362,12 +353,8 @@ static NV_STATUS _mmuWalkPostFillPTETasks
             NV_ASSERT_OR_RETURN(progress == entryIndexHi - entryIndexLo + 1,
                 NV_ERR_INVALID_STATE);
 
-            for (entryIndex = entryIndexLo; entryIndex <= entryIndexHi;
-                 entryIndex++)
-            {
-                mmuWalkSetEntryState(pLevel64KInst, entryIndex,
-                    MMU_ENTRY_STATE_NV4K);
-            }
+            mmuWalkSetEntryStateRange(pLevel64KInst, entryIndexLo, entryIndexHi,
+                                      MMU_ENTRY_STATE_NV4K);
         }
         // NV4K only works with 64K PT + 4K PT comibination
         else
