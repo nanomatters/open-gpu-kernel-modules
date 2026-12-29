@@ -2936,7 +2936,7 @@ static NvBool NvKmsKapiOverlayLayerConfigToKms(
 
     if (layerRequestedConfig->flags.inputColorRangeChanged || bFromKmsSetMode) {
         params->layer[layer].colorRange.val = layerConfig->inputColorRange;
-        params->layer[layer].colorSpace.specified = TRUE;
+        params->layer[layer].colorRange.specified = TRUE;
 
         changed = TRUE;
     }
