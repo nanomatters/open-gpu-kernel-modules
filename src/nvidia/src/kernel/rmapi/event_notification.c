@@ -88,6 +88,7 @@ struct GpuEngineEventNotificationList
     // Decremented when the thread finishes notification
     //
     volatile NvU32 activeNotifyThreads;
+    NvU32 semaphoreEventCount;
 };
 
 static NV_STATUS _insertEventNotification
@@ -162,6 +163,7 @@ void gpuEngineEventNotificationListDestroy
         return;
 
     NV_ASSERT(pEventNotificationList->activeNotifyThreads == 0);
+    NV_ASSERT(pEventNotificationList->semaphoreEventCount == 0);
 
     NV_ASSERT(listCount(&pEventNotificationList->pendingEventNotifyList) == 0);
     listDestroy(&pEventNotificationList->pendingEventNotifyList);
@@ -239,6 +241,8 @@ static NV_STATUS _gpuEngineEventNotificationInsert
     // Take the lock to add the node to the list
     _gpuEngineEventNotificationListLockPreemptible(pEventNotificationList);
     {
+        if (pMemory != NULL)
+            pEventNotificationList->semaphoreEventCount++;
         listPrependExisting(&pEventNotificationList->eventNotificationList,
                             pEngineEventNotification);
     }
@@ -264,6 +268,8 @@ static void _gpuEngineEventNotificationRemove
             if (it.pValue->pEventNotify == pEventNotify)
             {
                 pEngineEventNotification = it.pValue;
+                if (pEngineEventNotification->pMemory != NULL)
+                    pEventNotificationList->semaphoreEventCount--;
                 listRemove(&pEventNotificationList->eventNotificationList,
                            pEngineEventNotification);
                 break;
@@ -295,10 +301,38 @@ static NV_STATUS _gpuEngineEventNotificationListNotify
     //
     portSyncSpinlockAcquire(pEventNotificationList->pSpinlock);
     {
+        if (listCount(&pEventNotificationList->eventNotificationList) == 0)
+        {
+            portSyncSpinlockRelease(pEventNotificationList->pSpinlock);
+            return NV_OK;
+        }
+
         pEventNotificationList->activeNotifyThreads++;
 
         EngineEventNotificationListIter it =
             listIterAll(&pEventNotificationList->eventNotificationList);
+
+        //
+        // Registration and removal wait for all active notifiers. Only
+        // vGPU semaphore validation needs to select recipients under lock.
+        //
+        if (pEventNotificationList->semaphoreEventCount == 0)
+        {
+            portSyncSpinlockRelease(pEventNotificationList->pSpinlock);
+            while (listIterNext(&it))
+            {
+                EVENTNOTIFICATION *pNotify = it.pValue->pEventNotify;
+
+                if (!hEvent || pNotify->hEvent == hEvent)
+                    NV_ASSERT_OK_OR_CAPTURE_FIRST_ERROR(status,
+                        osNotifyEvent(pGpu, pNotify, 0, 0, NV_OK, NV_FALSE));
+            }
+            portSyncSpinlockAcquire(pEventNotificationList->pSpinlock);
+            pEventNotificationList->activeNotifyThreads--;
+            portSyncSpinlockRelease(pEventNotificationList->pSpinlock);
+            return status;
+        }
+
         while (listIterNext(&it))
         {
             ENGINE_EVENT_NOTIFICATION *pEngineEventNotification = it.pValue;
