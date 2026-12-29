@@ -47,7 +47,7 @@ void nvGetContentProtectionTopology(NVConnectorEvoPtr pConnectorEvo,
 
 NvBool nvRmRegisterCallback(const NVDevEvoRec *pDevEvo,
                             NVOS10_EVENT_KERNEL_CALLBACK_EX *cb,
-                            struct nvkms_ref_ptr *ref_ptr,
+                            void *arg,
                             NvU32 parentHandle,
                             NvU32 eventHandle,
                             Callback5ArgVoidReturn func,
@@ -102,6 +102,7 @@ NvBool nvRmEvoMapVideoMemory(NVDevEvoPtr pDevEvo,
 NvBool nvRmAllocDeviceEvo(NVDevEvoPtr pDevEvo,
                           const struct NvKmsAllocDeviceRequest *pRequest);
 void nvRmFreeDeviceEvo(NVDevEvoPtr pDevEvo);
+void nvRmUpdateNonStallUsers(NVDevEvoPtr pDevEvo, NvBool add);
 NvBool nvRmRegisterDIFREventHandler(NVDevEvoPtr pDevEvo);
 void nvRmUnregisterDIFREventHandler(NVDevEvoPtr pDevEvo);
 NvBool nvRmIsPossibleToActivateDpyIdList(NVDispEvoPtr pDispEvo,

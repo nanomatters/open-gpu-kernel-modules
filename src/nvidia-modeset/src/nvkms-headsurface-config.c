@@ -2211,7 +2211,7 @@ void nvHsConfigStop(
             }
 
             if (pHsChannel->config.neededForSwapGroup) {
-                pHsChannel->viewportFlipPending = FALSE;
+                nvHsSetViewportFlipPending(pHsChannel, FALSE);
                 nvHsRemoveRgLine1Callback(pHsChannel);
             }
 
