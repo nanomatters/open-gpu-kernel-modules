@@ -2200,7 +2200,7 @@ dmaUpdateVASpace_GF100
             NvU32 i, j;
             RmPhysAddr pageAddr, pagePrevAddr;
 
-            for (i = 0; i < pPageArray->count; i += j)
+            for (i = 0; i < pPageArray->count; i = j)
             {
                 for (j = i + 1; j < pPageArray->count; j++)
                 {
