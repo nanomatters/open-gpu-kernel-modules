@@ -783,6 +783,8 @@ intrConstructEngine_IMPL
         pIntr->setProperty(pIntr, PDB_PROP_INTR_DISABLE_PER_INTR_DPC_QUEUEING, NV_TRUE);
     }
 
+    // Leave filtering disabled until the GSP interrupt table is complete.
+    portMemSet(pIntr->nonStallLeafMask, 0xff, sizeof(pIntr->nonStallLeafMask));
     NV_ASSERT_OK_OR_RETURN(vectInit(&pIntr->intrTable,
                                     portMemAllocatorGetGlobalNonPaged(),
                                     0 /* capacity */));
@@ -1096,6 +1098,7 @@ intrInitInterruptTable_KERNEL
     RM_API   *pRmApi = GPU_GET_PHYSICAL_RMAPI(pGpu);
     NV_STATUS status = NV_OK;
     NvU32     i;
+    NvU32     nonStallLeafMask[NV_MAX_INTR_LEAVES] = {0};
     NV2080_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE_PARAMS *pParams;
 
     //
@@ -1103,6 +1106,7 @@ intrInitInterruptTable_KERNEL
     // re-fetch the KernelRM interrupt table every time PhysicalRM updates it
     // like after MIG partition configuration changes.
     //
+    portMemSet(pIntr->nonStallLeafMask, 0xff, sizeof(pIntr->nonStallLeafMask));
     vectClear(&pIntr->intrTable);
 
     pParams = portMemAllocNonPaged(sizeof(*pParams));
@@ -1132,10 +1136,20 @@ intrInitInterruptTable_KERNEL
     for (i = 0; i < pParams->tableLen; ++i)
     {
         INTR_TABLE_ENTRY entry = {0};
+        NvU32 leaf;
+
         entry.mcEngine           = pParams->table[i].engineIdx;
         entry.pmcIntrMask        = pParams->table[i].pmcIntrMask;
         entry.intrVector         = pParams->table[i].vectorStall;
         entry.intrVectorNonStall = pParams->table[i].vectorNonStall;
+
+        // Only vectors in this table can reach a non-stall handler.
+        leaf = NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(entry.intrVectorNonStall);
+        if (leaf < NV_ARRAY_ELEMENTS(nonStallLeafMask))
+        {
+            nonStallLeafMask[leaf] |= NVBIT(NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_BIT(entry.intrVectorNonStall));
+        }
+
         NV_ASSERT_TRUE_OR_GOTO(status,
                                vectAppend(&pIntr->intrTable, &entry) != NULL,
                                NV_ERR_NO_MEMORY,
@@ -1146,6 +1160,8 @@ intrInitInterruptTable_KERNEL
     portMemCopy(pIntr->subtreeMap,   sizeof pIntr->subtreeMap,
                 pParams->subtreeMap, sizeof pParams->subtreeMap);
 
+    portMemCopy(pIntr->nonStallLeafMask, sizeof(pIntr->nonStallLeafMask),
+                nonStallLeafMask, sizeof(nonStallLeafMask));
     pIntr->disabledGinMessage = pParams->disabledGinMessage;
 
 exit:
@@ -1380,6 +1396,7 @@ intrDestroyInterruptTable_IMPL
         pIntr->vectorToMcIdxCounts[tree] = 0;
     }
 
+    portMemSet(pIntr->nonStallLeafMask, 0xff, sizeof(pIntr->nonStallLeafMask));
     vectClear(&pIntr->intrTable);
     return NV_OK;
 }
