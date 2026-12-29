@@ -829,8 +829,10 @@ intrGetLocklessVectorsInRmSubtree_TU102
  * @param[in]   bUseCachedRegVal   use the display scan's value for leaf 4
  * @param[in]   cachedStaticRegVal saved value of leaf 4
  * @param[out]  pLeafVals          zero-initialized array of leaf values
+ *
+ * @return NV_TRUE if the caller needs to walk the interrupt table.
  */
-static NV_STATUS
+static NvBool
 _intrGetLeafStatus_TU102
 (
     OBJGPU             *pGpu,
@@ -843,6 +845,7 @@ _intrGetLeafStatus_TU102
 )
 {
     NvU32 subtreeIndex;
+    NvU32 pending = 0;
     NvBool bReadLeaf = NV_FALSE;
     NvBool bEvenOnly = pIntr->getProperty(pIntr, PDB_PROP_INTR_READ_ONLY_EVEN_NUMBERED_INTR_LEAF_REGS);
 
@@ -856,8 +859,10 @@ _intrGetLeafStatus_TU102
 
         for (; leafIndex <= lastLeafIndex; leafIndex++)
         {
+            NvU32 mask = bFilter ? pIntr->stallLeafMask[leafIndex] : NV_U32_MAX;
+
             // Keep the first MMIO read after any posted interrupt clears.
-            if (bReadLeaf && bFilter && (pIntr->stallLeafMask[leafIndex] == 0))
+            if (bReadLeaf && (mask == 0))
             {
                 continue;
             }
@@ -871,10 +876,12 @@ _intrGetLeafStatus_TU102
                 pLeafVals[leafIndex] = intrReadRegLeaf_HAL(pGpu, pIntr, leafIndex, pThreadState);
                 bReadLeaf = NV_TRUE;
             }
+            pending |= pLeafVals[leafIndex] & mask;
         }
     } FOR_EACH_INDEX_IN_MASK_END
 
-    return NV_OK;
+    // Without a matching filter the table walk must still validate each vector.
+    return !bFilter || (pending != 0);
 }
 
 /*!
@@ -904,6 +911,7 @@ intrGetPendingStallEngines_TU102
     InterruptTableIter iter;
     NvU64 subtreeMask = intrGetIntrTopLegacyStallMask_HAL(pIntr);
     NvU32 intrLeafValues[NV_MAX_INTR_LEAVES] = {0};
+    NvBool bCheckTable;
 
     // there are cached values in pEngines already, so don't clear it
     if (!bUseCachedRegVal)
@@ -917,14 +925,13 @@ intrGetPendingStallEngines_TU102
         return NV_OK;
     }
 
-    NV_ASSERT_OK_OR_RETURN(_intrGetLeafStatus_TU102(pGpu,
-                                                    pIntr,
-                                                    subtreeMask,
-                                                    bUseCachedRegVal,
-                                                    cachedStaticRegVal,
-                                                    intrLeafValues,
-                                                    pThreadState));
+    bCheckTable = _intrGetLeafStatus_TU102(pGpu, pIntr, subtreeMask, bUseCachedRegVal,
+                                           cachedStaticRegVal, intrLeafValues, pThreadState);
     NV_ASSERT_OK_OR_RETURN(intrGetInterruptTable_HAL(pGpu, pIntr, &pIntrTable));
+    if (!bCheckTable)
+    {
+        return NV_OK;
+    }
 
     for (iter = vectIterAll(pIntrTable); vectIterNext(&iter);)
     {
