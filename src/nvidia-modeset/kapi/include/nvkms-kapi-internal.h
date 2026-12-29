@@ -137,6 +137,7 @@ struct NvKmsKapiDevice {
         NvBool supportsColorPassthrough;
 
         NvBool supportsFlipSynchronizedInfoframes;
+        NvBool supportsVblankInterrupts;
     } caps;
 
     NvU64 supportedSurfaceMemoryFormats[NVKMS_KAPI_LAYER_MAX];

@@ -3315,6 +3315,7 @@ static void nv_drm_vblank_enable_fn(void *t)
     struct nv_drm_device *nv_dev = to_nv_device(nv_crtc->base.dev);
     struct drm_device *dev = nv_crtc->base.dev;
     unsigned long irqflags;
+    bool registered;
 
     mutex_lock(&nv_crtc->vblank_q_lock);
 
@@ -3332,7 +3333,16 @@ static void nv_drm_vblank_enable_fn(void *t)
                 nv_drm_crtc_vblank_callback, (NvU64)(NvUPtr)nv_crtc);
     }
 
+    registered = nv_crtc->vblankIntrCallback != NULL;
     mutex_unlock(&nv_crtc->vblank_q_lock);
+
+    /* DRM already accepted the enable. Release its waiters if registration
+     * failed and let the next CRTC activation try again. */
+    if (!registered) {
+        NV_DRM_DEV_LOG_WARN(nv_dev, "Failed to register vblank interrupt on head %u",
+                            nv_crtc->head);
+        drm_crtc_vblank_off(&nv_crtc->base);
+    }
 }
 
 static void nv_drm_vblank_disable_fn(void *t)

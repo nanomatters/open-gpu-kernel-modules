@@ -25,22 +25,27 @@ the matching `NVIDIA-Linux-x86_64-<version>.run` in `sources/`.
 
 ## Check display timing
 
-The installer leaves your module options unchanged. To enable the timing
-path, use this line in a modprobe configuration file such as
-`/etc/modprobe.d/nvidia-vblank.conf`.
+This branch enables DRM vblank notifications by default on GPUs where
+NVKMS can provide raster interrupts. The installer preserves existing
+module options. To disable notifications, set the
+following option in `/etc/modprobe.d/nvidia-vblank.conf`.
 
 ```conf
-options nvidia-drm vblank=1
+options nvidia-drm vblank=0
 ```
 
 If the NVIDIA modules load from the initramfs, regenerate it after changing
-the option. Reboot, then verify the driver version and look for `Y` on
-the second line.
+the option. Reboot, then check the driver version and the requested setting.
 
 ```sh
 cat /sys/module/nvidia/version
 cat /sys/module/nvidia_drm/parameters/vblank
 ```
+
+`Y` requests notifications and `N` disables them. GPUs without raster
+interrupt support keep their existing flip timing. If registration fails
+on an individual display, the driver releases pending vblank waits and
+can retry when the display is activated again.
 
 For an optional timing check, launch a game on an NVIDIA output and run
 `sudo ./check-timing.sh` from the repository root. Switch back to the game
