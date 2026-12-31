@@ -1,6 +1,6 @@
 pkgbase = nvidia-utils
 	pkgver = 620.85.02
-	pkgrel = 2.8
+	pkgrel = 2.9
 	url = https://www.nvidia.com/
 	arch = x86_64
 	license = custom

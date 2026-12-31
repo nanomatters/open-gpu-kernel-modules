@@ -9,7 +9,7 @@ pkgbase=nvidia-utils
 pkgname=('nvidia-utils' 'opencl-nvidia' 'nvidia-open-dkms'
          'lib32-nvidia-utils' 'lib32-opencl-nvidia')
 pkgver=620.85.02
-pkgrel=2.8
+pkgrel=2.9
 arch=('x86_64')
 url="https://www.nvidia.com/"
 license=('custom')
