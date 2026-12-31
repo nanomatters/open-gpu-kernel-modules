@@ -3,10 +3,11 @@
 This is the source release of the NVIDIA Linux open GPU kernel modules,
 version 620.85.02.
 
-## Arch Linux and CachyOS
+## Arch Linux, CachyOS and Devario
 
 Run `./install.sh` as your regular user to build and install this branch's
-DKMS driver and matching 64-bit and 32-bit packages. Use
+DKMS driver and matching 64-bit and 32-bit libraries. The installer uses
+Shelly on Devario and makepkg on Arch Linux and CachyOS. Use
 `./install.sh --build-only` to build them without installing.
 See [package requirements and vblank setup](packaging/arch/README.md).
 

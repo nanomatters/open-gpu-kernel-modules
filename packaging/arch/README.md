@@ -1,9 +1,14 @@
-# Arch Linux and CachyOS packages
+# Arch Linux, CachyOS and Devario packages
 
-On x86_64, enable the multilib repository and install `base-devel`, `git`
-and the headers for each kernel you use. Close GPU applications before
-changing drivers. From the repository root, run this as your regular user
-in Fish or Bash.
+Use an x86_64 system and install the headers for each kernel you boot.
+
+- On Arch Linux and CachyOS, enable multilib and install `base-devel` and `git`.
+- On Devario, use Shelly with `git`, `binutils`, `libarchive` and `patch`.
+  The regular and gaming kernels use `linux-devario-headers` and
+  `linux-devario-gaming-headers`, respectively.
+
+Close GPU applications before changing drivers. From the repository root,
+run this as your regular user in Fish or Bash.
 
 ```sh
 ./install.sh
@@ -11,17 +16,20 @@ in Fish or Bash.
 
 The installer uses the kernel sources in this checkout. It downloads
 the matching NVIDIA installer once into `sources/` and verifies its
-checksum. One `makepkg` run builds `nvidia-open-dkms`, `nvidia-utils`,
+checksum. To build the packages in `packages/` without installing anything,
+run `./install.sh --build-only`. You can reuse a previous download by putting
+the matching `NVIDIA-Linux-x86_64-<version>.run` in `sources/`.
+
+On Arch Linux and CachyOS, `makepkg` builds `nvidia-open-dkms`, `nvidia-utils`,
 `opencl-nvidia`, `lib32-nvidia-utils` and `lib32-opencl-nvidia`.
 
-Pacman asks for confirmation before installing the five packages together.
-Switching from the Vulkan beta to the older production release shows
-downgrades. Check that DKMS built the modules for your kernel before
-rebooting.
+On Devario, Shelly builds `nvidia-open-dkms`, `nvidia-utils`, `opencl-nvidia`
+and `lib32-opencl-nvidia`. The stable `nvidia-utils` package contains both
+64-bit and 32-bit libraries.
 
-To build the packages in `packages/` without installing anything, run
-`./install.sh --build-only`. You can reuse a previous download by putting
-the matching `NVIDIA-Linux-x86_64-<version>.run` in `sources/`.
+Review the package transaction before confirming. Switching driver branches
+can replace packages or downgrade the driver. Before rebooting, run
+`dkms status` and check that NVIDIA is installed for each kernel you use.
 
 ## Check display timing
 

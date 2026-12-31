@@ -56,7 +56,7 @@ _stage_modules() (
     fi
 
     if ! grep -Fxq "NVIDIA_VERSION = $pkgver" "$srcdir/modules/version.mk"; then
-        error "Expected NVIDIA kernel module sources for $pkgver."
+        echo "Expected NVIDIA kernel module sources for $pkgver." >&2
         return 1
     fi
 )
@@ -72,9 +72,9 @@ prepare() {
     patch -Np1 --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0001-fix-dsc-correct-RC-parameter-tables-to-match-VESA-DS.patch"
     patch -Np1 --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0002-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch"
 
-    sed -i -e 's/^  HOSTNAME.*/  HOSTNAME = echo cachyos/' \
-           -e 's/^WHOAMI.*/WHOAMI = echo cachyos-builder/' \
-           -e 's/^DATE.*/DATE = date -r version.mk/' utils.mk
+    sed -i -e "s/^NV_BUILD_HOST .*/NV_BUILD_HOST = ${_build_host:-cachyos}/" \
+           -e "s/^NV_BUILD_USER .*/NV_BUILD_USER = ${_build_host:-cachyos}-builder/" \
+           -e 's/^DATE .*/DATE = date -r $(VERSION_MK)/' utils.mk
 
     sed -e "s/__VERSION_STRING/$pkgver/" \
         -e 's/__JOBS/$(nproc)/' \
@@ -107,6 +107,10 @@ package_opencl-nvidia() {
     depends=('zlib')
     optdepends=('opencl-headers: headers necessary for OpenCL development')
     provides=('opencl-driver')
+    _install_opencl_nvidia
+}
+
+_install_opencl_nvidia() {
     cd "${_pkg}"
 
     # OpenCL
@@ -116,7 +120,7 @@ package_opencl-nvidia() {
     create_links
 
     mkdir -p "${pkgdir}/usr/share/licenses"
-    ln -s nvidia-utils "${pkgdir}/usr/share/licenses/opencl-nvidia"
+    ln -s "$pkgbase" "${pkgdir}/usr/share/licenses/$pkgname"
 }
 
 package_nvidia-utils() {
@@ -131,6 +135,11 @@ package_nvidia-utils() {
     replaces=('nvidia-libgl')
     install="${pkgname}.install"
 
+    _install_nvidia_utils
+    create_links
+}
+
+_install_nvidia_utils() (
     cd "${_pkg}"
 
     # Check http://us.download.nvidia.com/XFree86/Linux-x86_64/${pkgver}/README/installedcomponents.html
@@ -276,11 +285,11 @@ package_nvidia-utils() {
     # Allow full perf while streaming/recording (see: NVIDIA/open-gpu-kernel-modules#333)
     install -Dm644 "$srcdir"/cuda-no-stable-perf-limit "${pkgdir}/etc/nvidia/nvidia-application-profiles-rc.d/cuda-no-stable-perf-limit"
 
-    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/nvidia-utils/LICENSE"
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.txt "${pkgdir}/usr/share/doc/nvidia/README"
     install -Dm644 NVIDIA_Changelog "${pkgdir}/usr/share/doc/nvidia/NVIDIA_Changelog"
     cp -r html "${pkgdir}/usr/share/doc/nvidia/"
-    ln -s nvidia "${pkgdir}/usr/share/doc/nvidia-utils"
+    ln -s nvidia "${pkgdir}/usr/share/doc/$pkgname"
 
     # new power management support
     install -Dm644 systemd/system/*.service -t "${pkgdir}/usr/lib/systemd/system"
@@ -309,16 +318,17 @@ package_nvidia-utils() {
 
     # Lists NVIDIA driver files for container runtimes like nvidia-container-toolkit
     install -Dm644 sandboxutils-filelist.json "${pkgdir}/usr/share/nvidia/files.d/sandboxutils-filelist.json"
-
-    create_links
-}
+)
 
 package_lib32-opencl-nvidia() {
     pkgdesc="OpenCL implementation for NVIDIA (32-bit)"
     depends=('lib32-zlib' 'lib32-gcc-libs')
     optdepends=('opencl-headers: headers necessary for OpenCL development')
     provides=('lib32-opencl-driver')
+    _install_lib32_opencl_nvidia
+}
 
+_install_lib32_opencl_nvidia() {
     cd "${_pkg}"/32
 
     # OpenCL
@@ -327,7 +337,7 @@ package_lib32-opencl-nvidia() {
     create_links
 
     mkdir -p "${pkgdir}/usr/share/licenses"
-    ln -s nvidia-utils "${pkgdir}/usr/share/licenses/lib32-opencl-nvidia"
+    ln -s "$pkgbase" "${pkgdir}/usr/share/licenses/$pkgname"
 }
 
 package_lib32-nvidia-utils() {
@@ -338,6 +348,14 @@ package_lib32-nvidia-utils() {
     provides=('lib32-vulkan-driver' 'lib32-opengl-driver' 'lib32-nvidia-libgl')
     replaces=('lib32-nvidia-libgl')
 
+    _install_lib32_nvidia_utils
+    create_links
+
+    mkdir -p "${pkgdir}/usr/share/licenses"
+    ln -s "$pkgbase" "${pkgdir}/usr/share/licenses/${pkgname}"
+}
+
+_install_lib32_nvidia_utils() (
     cd "${_pkg}"/32
 
     # Check http://us.download.nvidia.com/XFree86/Linux-x86_64/${pkgver}/README/installedcomponents.html
@@ -388,12 +406,7 @@ package_lib32-nvidia-utils() {
 
     # Optical flow
     install -D -m755 "libnvidia-opticalflow.so.${pkgver}" "${pkgdir}/usr/lib32/libnvidia-opticalflow.so.${pkgver}"
-
-    create_links
-
-    mkdir -p "${pkgdir}/usr/share/licenses"
-    ln -s nvidia-utils "${pkgdir}/usr/share/licenses/${pkgname}"
-}
+)
 
 package_nvidia-open-dkms() {
     pkgdesc="NVIDIA open kernel module sources with vblank timing fixes"
@@ -401,7 +414,10 @@ package_nvidia-open-dkms() {
     license=('MIT AND GPL-2.0-only')
     conflicts=('nvidia-open' 'NVIDIA-MODULE' 'nvidia-dkms')
     provides=('nvidia-open' 'NVIDIA-MODULE')
+    _install_nvidia_open_dkms
+}
 
+_install_nvidia_open_dkms() {
     install -d "$pkgdir/usr/src"
     cp -dr --no-preserve=ownership modules "$pkgdir/usr/src/nvidia-$pkgver"
     install -Dm644 modules/COPYING "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
